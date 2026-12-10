@@ -3,22 +3,25 @@
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.28.0",
-  "engines": { "node": ">=22.12" },
+  "engines": {
+    "node": ">=22.12"
+  },
   "scripts": {
     "dev": "pnpm --filter @masterpress/worker dev",
     "build": "pnpm -r build",
-    "typecheck": "pnpm -r typecheck",
+    "typecheck": "pnpm -r typecheck && tsc -p scripts/tsconfig.json",
     "lint": "biome check .",
     "format": "biome format --write .",
-    "test": "pnpm -r --filter !@masterpress/tests test",
+    "test": "pnpm -r test",
     "bench": "pnpm --filter @masterpress/shared bench",
-    "setup": "tsx scripts/setup.ts",
+    "bootstrap": "tsx scripts/setup.ts",
     "invite": "tsx scripts/invite.ts",
     "waf": "tsx scripts/waf.ts",
     "deploy": "pnpm --filter @masterpress/worker deploy"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",
+    "@types/node": "^22.20.8",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3"
   }

@@ -20,7 +20,7 @@
   },
 
   "vars": {
-    // Set by `pnpm setup`. Passkeys are bound to ADMIN_HOST, so it must not change after users register.
+    // Set by `pnpm bootstrap`. Passkeys are bound to ADMIN_HOST, so it must not change after users register.
     "ADMIN_HOST": "localhost",
     "MEDIA_HOST": "media.localhost",
     "ENVIRONMENT": "development",

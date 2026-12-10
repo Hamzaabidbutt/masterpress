@@ -239,7 +239,7 @@ masterpress/
 │  └─ perf/                     # Lighthouse CI budgets, CPU-time microbenchmarks for render paths
 ├─ seed/                        # 2 demo sites (blog + business) with sample posts, media, menus
 └─ scripts/
-   ├─ setup.ts                  # one command: create D1/KV/R2/Queue → patch wrangler.jsonc ids → migrate → seed → superadmin invite
+   ├─ setup.ts                  # `pnpm bootstrap` (pnpm reserves `setup`): create D1/KV/R2/Queue → patch wrangler.jsonc ids → migrate → seed → superadmin invite
    ├─ invite.ts                 # create superadmin/user invite (recovery)
    ├─ add-shard.ts              # create DB_N and move a site to it
    └─ build-assets.ts           # build themes CSS (hashed) + admin → worker/dist-assets
@@ -679,11 +679,11 @@ Notes:
 
 | # | Rule (action) | Expression (abridged) |
 |---|---|---|
-| C1 | **Block scanners** | `ends_with(path,".php")` (masterPress serves no PHP), `starts_with(path,"/wp-admin")`, `/xmlrpc`, `/.env`, `/.git`, `/.aws`, `/cgi-bin`, `/phpmyadmin`, `/vendor/phpunit`, `ends_with(path,".asp")`/`".aspx"`/`".jsp"`. **Not blocked:** `/wp-content/uploads/*`, which an imported WordPress site needs so old image URLs 301 to the new media |
+| C1 | **Block scanners** (segment-exact, so slugs like `/wp-admin-tips/` stay reachable) | `ends_with(path,".php")` (masterPress serves no PHP), `starts_with(path,"/wp-admin")`, `/xmlrpc`, `/.env`, `/.git`, `/.aws`, `/cgi-bin`, `/phpmyadmin`, `/vendor/phpunit`, `ends_with(path,".asp")`/`".aspx"`/`".jsp"`. **Not blocked:** `/wp-content/uploads/*`, which an imported WordPress site needs so old image URLs 301 to the new media |
 | C2 | **Block unexpected methods/POSTs** | method not in `{GET HEAD POST OPTIONS}`, or `POST` to a public host whose path isn't `/_mp/comment` |
 | C3 | **Block empty / obviously fake user agents** | `http.user_agent eq ""` or a short list of known attack-tool UAs |
 | C4–C5 | reserved for you | |
-| R1 | **Rate limit** (the single free rule) | `path eq "/search"` or `starts_with(path,"/_mp/comment")` or (admin host and `starts_with(path,"/api/v1/auth/")`): **> 10 requests / 10 s per IP → block 10 s** |
+| R1 | **Rate limit** (the single free rule) | `ends_with(path,"/search")` (covers `/xx/search`) or `starts_with(path,"/_mp/comment")` or `starts_with(path,"/api/v1/auth/")`. Free-plan rate-limit expressions may only use the URI path, so this is path-only (auth paths exist only on the admin host anyway): **> 10 requests / 10 s per IP → block 10 s** |
 
 Install: `scripts/waf.ts` (also offered when you attach a domain) applies these idempotently through the Rulesets API (`http_request_firewall_custom` + `http_ratelimit` phase entrypoints). It needs the optional API token with *Zone WAF: Edit*; without one, the README has copy-paste expressions. Bot Fight Mode (free toggle) is documented as optional. It's not enabled by default, because it can't be skipped per path and may challenge legitimate tools. The in-Worker scanner list and the D1 `auth_throttle` stay as a backstop (for `workers.dev` and zones without the rules).
 

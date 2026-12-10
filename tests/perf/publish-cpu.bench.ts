@@ -19,8 +19,8 @@
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
 
 const SIZES = [500, 2000, 5000, 15000];
 const GATE_WORDS = 5000;
@@ -46,7 +46,11 @@ async function load() {
       status: 'published',
       content: makeDoc(words),
       termIds: [1, 2, 3],
-      seo: { title: 'SEO title', description: 'Meta description for the benchmark post', focusKeywords: ['edge'] },
+      seo: {
+        title: 'SEO title',
+        description: 'Meta description for the benchmark post',
+        focusKeywords: ['edge'],
+      },
     });
   }
 
@@ -56,10 +60,25 @@ async function load() {
     const jsonld = JSON.stringify({
       '@context': 'https://schema.org',
       '@graph': [
-        { '@type': 'BlogPosting', headline: input.title, wordCount: walk.wordCount, image: walk.images.map((i) => i.src) },
-        { '@type': 'BreadcrumbList', itemListElement: [{ '@type': 'ListItem', position: 1, name: 'Home', item: '/' }] },
+        {
+          '@type': 'BlogPosting',
+          headline: input.title,
+          wordCount: walk.wordCount,
+          image: walk.images.map((i) => i.src),
+        },
+        {
+          '@type': 'BreadcrumbList',
+          itemListElement: [{ '@type': 'ListItem', position: 1, name: 'Home', item: '/' }],
+        },
         walk.faq.length
-          ? { '@type': 'FAQPage', mainEntity: walk.faq.map((f) => ({ '@type': 'Question', name: f.question, acceptedAnswer: { '@type': 'Answer', text: f.answer } })) }
+          ? {
+              '@type': 'FAQPage',
+              mainEntity: walk.faq.map((f) => ({
+                '@type': 'Question',
+                name: f.question,
+                acceptedAnswer: { '@type': 'Answer', text: f.answer },
+              })),
+            }
           : null,
       ].filter(Boolean),
     }).replace(/</g, '\\u003c');
@@ -115,7 +134,9 @@ if (mode === '--child-steady') {
   process.stdout.write(JSON.stringify(await coldOnce(Number(process.argv[3]), process.argv[4] === 'primed')));
 } else {
   const run = (flags: string[], args: string[]) =>
-    JSON.parse(execFileSync(process.execPath, [...flags, '--import', 'tsx', self, ...args], { encoding: 'utf8' }));
+    JSON.parse(
+      execFileSync(process.execPath, [...flags, '--import', 'tsx', self, ...args], { encoding: 'utf8' }),
+    );
   const warm = run([], ['--child-steady']);
   const baseline = run(['--max-opt=1'], ['--child-steady']);
   type Cold = { first: number; load: number; bodyKB: number };
@@ -137,7 +158,9 @@ if (mode === '--child-steady') {
     console.log(JSON.stringify({ warm, baseline, cold, coldPrimed }, null, 2));
   } else {
     console.log(`node ${process.version}  ${ITER} iterations, ms per publish (synchronous CPU path)\n`);
-    console.log('words  body KB  html KB | warm p50   p99 | baseline p50   p99 | cold 1st (worst of 5): unprimed  primed');
+    console.log(
+      'words  body KB  html KB | warm p50   p99 | baseline p50   p99 | cold 1st (worst of 5): unprimed  primed',
+    );
     for (const w of SIZES) {
       console.log(
         `${String(warm[w].words).padStart(5)}  ${String(cold[w].bodyKB).padStart(7)}  ${String(warm[w].htmlKB).padStart(7)} | ${f(warm[w].p50)} ${f(warm[w].p99)} |      ${f(baseline[w].p50)} ${f(baseline[w].p99)} |                       ${f(cold[w].first)}  ${f(coldPrimed[w].first)}`,
@@ -146,9 +169,15 @@ if (mode === '--child-steady') {
   }
   const gate = Math.max(warm[GATE_WORDS].p99, baseline[GATE_WORDS].p99, coldPrimed[GATE_WORDS].first);
   const pass = gate <= GATE_P99_MS;
-  console.log(`\nGATE @${GATE_WORDS} words: max(warm p99, baseline p99, primed-cold worst) = ${gate.toFixed(2)} ms (budget ${GATE_P99_MS} ms) → ${pass ? 'PASS' : 'FAIL'}`);
+  console.log(
+    `\nGATE @${GATE_WORDS} words: max(warm p99, baseline p99, primed-cold worst) = ${gate.toFixed(2)} ms (budget ${GATE_P99_MS} ms) → ${pass ? 'PASS' : 'FAIL'}`,
+  );
   // Threshold above which the publish path renders in the queue consumer instead (§1.4 fallback).
-  const threshold = SIZES.filter((w) => Math.max(warm[w].p99, baseline[w].p99, coldPrimed[w].first) <= GATE_P99_MS).pop() ?? 0;
-  console.log(`Synchronous render threshold (largest size within budget): ${threshold} words ≈ ${cold[threshold]?.bodyKB ?? 0} KB request body`);
+  const threshold =
+    SIZES.filter((w) => Math.max(warm[w].p99, baseline[w].p99, coldPrimed[w].first) <= GATE_P99_MS).pop() ??
+    0;
+  console.log(
+    `Synchronous render threshold (largest size within budget): ${threshold} words ≈ ${cold[threshold]?.bodyKB ?? 0} KB request body`,
+  );
   process.exit(pass ? 0 : 1);
 }
