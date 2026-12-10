@@ -1,0 +1,33 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.10/schema.json",
+  "files": { "includes": ["**", "!**/node_modules", "!**/dist", "!**/dist-assets", "!**/.wrangler", "!**/worker-configuration.d.ts"] },
+  "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 110 },
+  "javascript": { "formatter": { "quoteStyle": "single", "semicolons": "always" } },
+  "linter": {
+    "rules": {
+      "recommended": true,
+      "style": { "noNonNullAssertion": "off" },
+      "suspicious": { "noExplicitAny": "warn" }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["worker/src/**", "!worker/src/db/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "drizzle-orm/d1": "Only worker/src/db/** may create database clients. Use forSite()/system DAL.",
+                  "drizzle-orm": "Only worker/src/db/** may build queries. Use forSite()/system DAL."
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

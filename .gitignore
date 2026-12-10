@@ -1,0 +1,8 @@
+node_modules/
+dist/
+dist-assets/
+.wrangler/
+.dev.vars
+*.log
+coverage/
+.DS_Store

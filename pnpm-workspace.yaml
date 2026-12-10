@@ -1,0 +1,9 @@
+packages:
+  - worker
+  - admin
+  - packages/*
+  - themes/*
+onlyBuiltDependencies:
+  - esbuild
+  - workerd
+  - sharp

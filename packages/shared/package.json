@@ -1,0 +1,25 @@
+{
+  "name": "@masterpress/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./blocks": "./src/blocks/index.ts",
+    "./schemas": "./src/schemas/index.ts",
+    "./util": "./src/util/index.ts",
+    "./publish": "./src/publish/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "bench": "node --import tsx ../../tests/perf/publish-cpu.bench.ts"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "vitest": "^4.1.0",
+    "typescript": "^5.9.3"
+  }
+}

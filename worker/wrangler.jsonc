@@ -1,0 +1,61 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "masterpress",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-08",
+  "compatibility_flags": ["nodejs_compat"],
+  "upload_source_maps": true,
+  "observability": { "enabled": true },
+
+  // Admin SPA, theme CSS and fonts are served as static assets: requests that match a file
+  // never invoke the Worker and never count toward the 100k/day request limit.
+  // Only the SPA's HTML entry runs the Worker first (to redirect /admin on public hosts to ADMIN_HOST);
+  // hashed bundles under /admin/assets/* stay free.
+  "assets": {
+    "directory": "./dist-assets",
+    "binding": "ASSETS",
+    "not_found_handling": "none",
+    "html_handling": "none",
+    "run_worker_first": ["/admin", "/admin/*", "!/admin/assets/*"]
+  },
+
+  "vars": {
+    // Set by `pnpm setup`. Passkeys are bound to ADMIN_HOST, so it must not change after users register.
+    "ADMIN_HOST": "localhost",
+    "MEDIA_HOST": "media.localhost",
+    "ENVIRONMENT": "development",
+    "SCHEDULE_CRON": "*/5 * * * *",
+    "NIGHTLY_CRON": "17 3 * * *"
+  },
+
+  // Control DB (sites, users, sessions, memberships...) + content of sites whose shard is "DB".
+  // Add DB_2..DB_10 later with `pnpm tsx scripts/add-shard.ts` when a DB approaches the 500 MB free cap.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "masterpress",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "../migrations"
+    }
+  ],
+
+  // Static config only (host -> site, site settings). Content versions live in D1 (no KV writes on publish).
+  "kv_namespaces": [{ "binding": "CONFIG", "id": "00000000000000000000000000000000" }],
+
+  "r2_buckets": [
+    // Private: pre-rendered HTML, sitemaps, feeds, compiled redirects, backups.
+    { "binding": "STORE", "bucket_name": "masterpress-store" },
+    // Public via custom domain (MEDIA_HOST): images and uploads, served without invoking the Worker.
+    { "binding": "MEDIA", "bucket_name": "masterpress-media" }
+  ],
+
+  "queues": {
+    "producers": [{ "binding": "FANOUT", "queue": "masterpress-fanout" }],
+    "consumers": [{ "queue": "masterpress-fanout", "max_batch_size": 5, "max_batch_timeout": 5, "max_retries": 3 }]
+  },
+
+  "triggers": { "crons": ["*/5 * * * *", "17 3 * * *"] }
+
+  // Optional AI helper (Workers AI free allocation). Off by default; uncomment to enable.
+  // "ai": { "binding": "AI" }
+}
