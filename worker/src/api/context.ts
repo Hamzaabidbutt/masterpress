@@ -175,3 +175,21 @@ export async function readJson<T>(
   }
   return schema.parse(data);
 }
+
+/**
+ * The site's content database handle. v1: every site lives in DB, so this is the same Sessions-API
+ * handle as the control DB (one bookmark, one batch can span content + version bump).
+ */
+export function contentDb(c: Ctx): D1Database | D1DatabaseSession {
+  const site = c.get('site');
+  if (site.shard === 'DB') return c.get('cdb');
+  const binding = (c.env as unknown as Record<string, D1Database | undefined>)[site.shard];
+  if (!binding || !/^DB_\d+$/.test(site.shard))
+    throw new HTTPException(500, { message: 'Site shard is not bound' });
+  return binding.withSession('first-primary');
+}
+
+/** True when content statements and the version bump can share one atomic batch. */
+export function sameDb(c: Ctx): boolean {
+  return c.get('site').shard === 'DB';
+}

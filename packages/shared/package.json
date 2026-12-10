@@ -9,7 +9,8 @@
     "./schemas": "./src/schemas/index.ts",
     "./util": "./src/util/index.ts",
     "./publish": "./src/publish/index.ts",
-    "./auth": "./src/auth/index.ts"
+    "./auth": "./src/auth/index.ts",
+    "./content": "./src/content/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

@@ -297,6 +297,68 @@ export const seoMeta = sqliteTable(
   (t) => [primaryKey({ columns: [t.siteId, t.objectType, t.objectId] })],
 );
 
+export const postTypes = sqliteTable(
+  'post_types',
+  {
+    siteId: integer('site_id').notNull(),
+    name: text('name').notNull(),
+    labelSingular: text('label_singular').notNull(),
+    labelPlural: text('label_plural').notNull(),
+    hierarchical: integer('hierarchical', { mode: 'boolean' }).notNull().default(false),
+    public: integer('public', { mode: 'boolean' }).notNull().default(true),
+    hasArchive: integer('has_archive', { mode: 'boolean' }).notNull().default(true),
+    rewriteBase: text('rewrite_base').notNull(),
+    supports: text('supports').notNull().default('[]'),
+    icon: text('icon'),
+  },
+  (t) => [primaryKey({ columns: [t.siteId, t.name] })],
+);
+
+export const taxonomies = sqliteTable(
+  'taxonomies',
+  {
+    siteId: integer('site_id').notNull(),
+    name: text('name').notNull(),
+    labelSingular: text('label_singular').notNull(),
+    labelPlural: text('label_plural').notNull(),
+    hierarchical: integer('hierarchical', { mode: 'boolean' }).notNull().default(false),
+    public: integer('public', { mode: 'boolean' }).notNull().default(true),
+    rewriteBase: text('rewrite_base').notNull(),
+    objectTypes: text('object_types').notNull().default('["post"]'),
+  },
+  (t) => [primaryKey({ columns: [t.siteId, t.name] })],
+);
+
+export const fieldGroups = sqliteTable('field_groups', {
+  id: integer('id').primaryKey(),
+  siteId: integer('site_id').notNull(),
+  title: text('title').notNull(),
+  location: text('location').notNull(),
+  fields: text('fields').notNull(),
+  position: integer('position').notNull().default(0),
+  active: integer('active', { mode: 'boolean' }).notNull().default(true),
+});
+
+export const redirects = sqliteTable('redirects', {
+  id: integer('id').primaryKey(),
+  siteId: integer('site_id').notNull(),
+  source: text('source').notNull(),
+  match: text('match', { enum: ['exact', 'prefix', 'regex'] })
+    .notNull()
+    .default('exact'),
+  target: text('target'),
+  status: integer('status').notNull().default(301),
+  origin: text('origin', { enum: ['manual', 'slug_change', 'import', '404'] })
+    .notNull()
+    .default('manual'),
+  active: integer('active', { mode: 'boolean' }).notNull().default(true),
+  hits: integer('hits').notNull().default(0),
+  lastHitAt: integer('last_hit_at'),
+  note: text('note'),
+  createdBy: integer('created_by'),
+  createdAt: integer('created_at').notNull(),
+});
+
 export const schema = {
   sites,
   domains,
@@ -318,4 +380,8 @@ export const schema = {
   postTerms,
   media,
   seoMeta,
+  postTypes,
+  taxonomies,
+  fieldGroups,
+  redirects,
 };

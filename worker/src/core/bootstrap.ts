@@ -38,7 +38,7 @@ export function bootstrapStatements(
     db
       .prepare(
         `INSERT OR IGNORE INTO terms (site_id, taxonomy, name, slug, path, created_at, updated_at)
-         VALUES (?, 'category', 'Uncategorized', 'uncategorized', 'category/uncategorized', ?, ?)`,
+         VALUES (?, 'category', 'Uncategorized', 'uncategorized', '/category/uncategorized', ?, ?)`,
       )
       .bind(siteId, now, now),
   ];

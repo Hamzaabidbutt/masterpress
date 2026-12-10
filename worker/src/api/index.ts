@@ -2,8 +2,9 @@ import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { ZodError } from 'zod';
 import { authRoutes } from './auth';
-import { type AppEnv, adminHeaders, csrf, dbSession, sessionLoader } from './context';
-import { siteRoutes } from './members';
+import { type AppEnv, adminHeaders, csrf, dbSession, sessionLoader, siteContext } from './context';
+import { memberRoutes } from './members';
+import { modelRoutes } from './model';
 import { networkRoutes } from './network';
 
 export type { AppEnv } from './context';
@@ -16,6 +17,10 @@ adminApp.use('/api/*', dbSession, csrf, sessionLoader);
 adminApp.get('/api/v1/health', (c) => c.json({ ok: true }));
 adminApp.route('/api/v1/auth', authRoutes);
 adminApp.route('/api/v1/network', networkRoutes);
+const siteRoutes = new Hono<AppEnv>();
+siteRoutes.use('*', siteContext);
+siteRoutes.route('/', memberRoutes);
+siteRoutes.route('/', modelRoutes);
 adminApp.route('/api/v1/site', siteRoutes);
 
 adminApp.notFound((c) => c.json({ error: 'Not found' }, 404));

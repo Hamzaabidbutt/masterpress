@@ -6,14 +6,13 @@ import { z } from 'zod';
 import { createInvite, inviteUrl } from '../auth/invites';
 import { normalizeHost } from '../core/site';
 import { clock } from '../lib/time';
-import { type AppEnv, audit, readJson, requireCap, siteContext } from './context';
+import { type AppEnv, audit, readJson, requireCap } from './context';
 
-export const siteRoutes = new Hono<AppEnv>();
-siteRoutes.use('*', siteContext);
+export const memberRoutes = new Hono<AppEnv>();
 
-siteRoutes.get('/', (c) => c.json({ site: c.get('site'), actor: c.get('actor') }));
+memberRoutes.get('/', (c) => c.json({ site: c.get('site'), actor: c.get('actor') }));
 
-siteRoutes.get('/members', requireCap('users.manage'), async (c) => {
+memberRoutes.get('/members', requireCap('users.manage'), async (c) => {
   const { results } = await c
     .get('cdb')
     .prepare(
@@ -25,7 +24,7 @@ siteRoutes.get('/members', requireCap('users.manage'), async (c) => {
   return c.json({ members: results });
 });
 
-siteRoutes.put('/members/:userId', requireCap('users.manage'), async (c) => {
+memberRoutes.put('/members/:userId', requireCap('users.manage'), async (c) => {
   const userId = Number(c.req.param('userId'));
   if (!Number.isSafeInteger(userId) || userId <= 0) throw new HTTPException(404, { message: 'Not found' });
   if (userId === c.get('user')!.userId)
@@ -43,7 +42,7 @@ siteRoutes.put('/members/:userId', requireCap('users.manage'), async (c) => {
   return c.json({ ok: true });
 });
 
-siteRoutes.delete('/members/:userId', requireCap('users.manage'), async (c) => {
+memberRoutes.delete('/members/:userId', requireCap('users.manage'), async (c) => {
   const userId = Number(c.req.param('userId'));
   if (userId === c.get('user')!.userId)
     throw new HTTPException(400, { message: 'You cannot remove yourself' });
@@ -58,7 +57,7 @@ siteRoutes.delete('/members/:userId', requireCap('users.manage'), async (c) => {
   return c.json({ ok: true });
 });
 
-siteRoutes.post('/invites', requireCap('users.manage'), async (c) => {
+memberRoutes.post('/invites', requireCap('users.manage'), async (c) => {
   const input = await readJson(c, z.object({ email: z.email().max(254), role: Role }));
   const siteId = c.get('site').id;
   const inv = await createInvite(c.get('cdb'), {
@@ -83,7 +82,7 @@ siteRoutes.post('/invites', requireCap('users.manage'), async (c) => {
   );
 });
 
-siteRoutes.get('/audit', requireCap('users.manage'), async (c) => {
+memberRoutes.get('/audit', requireCap('users.manage'), async (c) => {
   const before = Number(c.req.query('before') ?? 0) || clock.now() + 1;
   const { results } = await c
     .get('cdb')
