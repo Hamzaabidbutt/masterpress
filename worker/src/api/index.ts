@@ -6,6 +6,7 @@ import { type AppEnv, adminHeaders, csrf, dbSession, sessionLoader, siteContext 
 import { memberRoutes } from './members';
 import { modelRoutes } from './model';
 import { networkRoutes } from './network';
+import { postRoutes } from './posts';
 
 export type { AppEnv } from './context';
 
@@ -21,11 +22,13 @@ const siteRoutes = new Hono<AppEnv>();
 siteRoutes.use('*', siteContext);
 siteRoutes.route('/', memberRoutes);
 siteRoutes.route('/', modelRoutes);
+siteRoutes.route('/', postRoutes);
 adminApp.route('/api/v1/site', siteRoutes);
 
 adminApp.notFound((c) => c.json({ error: 'Not found' }, 404));
 adminApp.onError((err, c) => {
   if (err instanceof HTTPException) {
+    if (err.res) return err.getResponse();
     const res = err.getResponse();
     return c.json({ error: err.message }, res.status as 400);
   }

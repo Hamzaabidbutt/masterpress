@@ -78,6 +78,7 @@ export const SeoInput = z.object({
   primaryTermId: z.number().int().positive().optional(),
   analysis: z.record(z.string(), z.unknown()).optional(),
 });
+export type SeoInput = z.infer<typeof SeoInput>;
 
 /**
  * Post save ENVELOPE. `content` is deliberately `unknown` here: the content tree is validated by the

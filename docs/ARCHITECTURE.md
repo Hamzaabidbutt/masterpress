@@ -7,23 +7,23 @@ Date: 2026-12-10. Target: Cloudflare Workers **Free** plan, Wrangler v4, `compat
 
 ## 0. Free-plan facts this design is built around (verified against Cloudflare docs, Dec 2026)
 
-| Resource | Free limit | Design consequence |
-|---|---|---|
-| Worker requests | 100,000 / day (account-wide) | **Every HTML page view costs 1 request.** Static assets are free *only if the Worker is not invoked* → admin SPA, theme CSS, fonts served by Static Assets. Media served from an **R2 custom domain** (not through the Worker). |
-| CPU | 10 ms / request **and** 10 ms / cron invocation | No rendering of many pages in one invocation. Fan-out work is split into small units (Queue messages / cron ticks). No PBKDF2 at OWASP iteration counts. |
-| Subrequests | 50 external + 1,000 to CF services / invocation | Broken-link checker ≤ 40 URLs per tick. D1 calls are batched. |
-| Cron Triggers | **5 per account** | We use 2 (5-minute dispatcher + nightly). |
-| D1 | 10 DBs, **500 MB per DB**, 5 GB total, 5M rows read/day, 100k rows written/day; queries **fail** when exceeded (enforced since 2026-09-01) | Indexes on every query path; write-amplification avoided (no per-view writes); data layer supports **sharding sites across multiple D1 DBs** to escape the 500 MB cap. |
-| KV | 100k reads/day, **1,000 writes/day**, eventually consistent (~60 s) | KV holds only host→site and static site config (written on domain/settings changes, a few per day). **Content versions are NOT in KV**: they're read from D1 (see §1.3), so publishing and importing never consume KV writes. |
-| WAF (per zone) | 5 custom rules, 1 rate-limiting rule (IP, 10 s period, 10 s block) | Scanner paths blocked and `/search`, `/_mp/comment`, auth endpoints rate-limited **before** the Worker runs (blocked requests don't count). See §6.13. |
-| R2 | 10 GB, 1M Class A / mo, 10M Class B / mo | Pre-rendered HTML + sitemaps + feeds in a **private** bucket; media in a **public** bucket behind a custom domain. |
-| Queues | **Now on Free** (since Feb 2026): 10k ops/day (~3.3k messages) | Used for publish fan-out (sitemaps, feeds, IndexNow). D1-table fallback if the budget is exhausted. |
-| Cache API | Works on **custom domains only** (not `*.workers.dev`), per-datacenter, not replicated | Edge HTML cache is only active on custom domains. On workers.dev everything still works, just served from R2. |
-| Workers Caching (`cache.enabled`) | Cached hits are **still billed as requests**, and host isn't in the key | **Not used.** We use the Cache API (`caches.default`), whose key includes the host. |
-| Durable Objects | Available on Free (SQLite) | Not needed for v1; kept as an option. |
-| Workers AI | 10k neurons/day | Optional AI helper, off by default, hard daily cap. |
+| Resource                          | Free limit                                                                                                                                 | Design consequence                                                                                                                                                                                                              |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Worker requests                   | 100,000 / day (account-wide)                                                                                                               | **Every HTML page view costs 1 request.** Static assets are free _only if the Worker is not invoked_ → admin SPA, theme CSS, fonts served by Static Assets. Media served from an **R2 custom domain** (not through the Worker). |
+| CPU                               | 10 ms / request **and** 10 ms / cron invocation                                                                                            | No rendering of many pages in one invocation. Fan-out work is split into small units (Queue messages / cron ticks). No PBKDF2 at OWASP iteration counts.                                                                        |
+| Subrequests                       | 50 external + 1,000 to CF services / invocation                                                                                            | Broken-link checker ≤ 40 URLs per tick. D1 calls are batched.                                                                                                                                                                   |
+| Cron Triggers                     | **5 per account**                                                                                                                          | We use 2 (5-minute dispatcher + nightly).                                                                                                                                                                                       |
+| D1                                | 10 DBs, **500 MB per DB**, 5 GB total, 5M rows read/day, 100k rows written/day; queries **fail** when exceeded (enforced since 2026-09-01) | Indexes on every query path; write-amplification avoided (no per-view writes); data layer supports **sharding sites across multiple D1 DBs** to escape the 500 MB cap.                                                          |
+| KV                                | 100k reads/day, **1,000 writes/day**, eventually consistent (~60 s)                                                                        | KV holds only host→site and static site config (written on domain/settings changes, a few per day). **Content versions are NOT in KV**: they're read from D1 (see §1.3), so publishing and importing never consume KV writes.   |
+| WAF (per zone)                    | 5 custom rules, 1 rate-limiting rule (IP, 10 s period, 10 s block)                                                                         | Scanner paths blocked and `/search`, `/_mp/comment`, auth endpoints rate-limited **before** the Worker runs (blocked requests don't count). See §6.13.                                                                          |
+| R2                                | 10 GB, 1M Class A / mo, 10M Class B / mo                                                                                                   | Pre-rendered HTML + sitemaps + feeds in a **private** bucket; media in a **public** bucket behind a custom domain.                                                                                                              |
+| Queues                            | **Now on Free** (since Feb 2026): 10k ops/day (~3.3k messages)                                                                             | Used for publish fan-out (sitemaps, feeds, IndexNow). D1-table fallback if the budget is exhausted.                                                                                                                             |
+| Cache API                         | Works on **custom domains only** (not `*.workers.dev`), per-datacenter, not replicated                                                     | Edge HTML cache is only active on custom domains. On workers.dev everything still works, just served from R2.                                                                                                                   |
+| Workers Caching (`cache.enabled`) | Cached hits are **still billed as requests**, and host isn't in the key                                                                    | **Not used.** We use the Cache API (`caches.default`), whose key includes the host.                                                                                                                                             |
+| Durable Objects                   | Available on Free (SQLite)                                                                                                                 | Not needed for v1; kept as an option.                                                                                                                                                                                           |
+| Workers AI                        | 10k neurons/day                                                                                                                            | Optional AI helper, off by default, hard daily cap.                                                                                                                                                                             |
 
-**Bottom line for capacity:** ~95,000 HTML page views/day across *all* sites (the rest of the 100k is reserved for admin API, cron, search, comments). Images/CSS/fonts don't count. Above that, the upgrade path is Workers Paid ($5/mo) with zero code changes (README will cover it).
+**Bottom line for capacity:** ~95,000 HTML page views/day across _all_ sites (the rest of the 100k is reserved for admin API, cron, search, comments). Images/CSS/fonts don't count. Above that, the upgrade path is Workers Paid ($5/mo) with zero code changes (README will cover it).
 
 ---
 
@@ -48,6 +48,7 @@ Date: 2026-12-10. Target: Cloudflare Workers **Free** plan, Wrangler v4, `compat
 ```
 
 ### 1.1 Hosts
+
 - **Admin host** (one, e.g. `admin.example.com`, env `ADMIN_HOST`): serves the SPA, `/api/*`, draft previews, passkey login. Reason: passkeys are bound to one RP ID (domain); one admin host means one passkey works for every site. `/admin` on a public site domain → 302 to the admin host.
 - **Site hosts** (many): public pages only. `/api/*` is not routed on public hosts except the narrow public endpoints (`/_mp/comment`, `/_mp/search` if JS search enabled).
 - **Media host** (one, e.g. `media.example.com`, env `MEDIA_HOST`): R2 public bucket custom domain. Optional per-site media host later (a bucket can have multiple custom domains).
@@ -84,14 +85,16 @@ Date: 2026-12-10. Target: Cloudflare Workers **Free** plan, Wrangler v4, `compat
 ### 1.3 Versions, dependency tracking, invalidation
 
 **Counters (per site, in the `sites` row in D1, all monotonic):**
-| Counter | Bumped when | Effect |
-|---|---|---|
-| `content_version` (`cv`) | any change that can alter any public output | Edge-cache entries with `cv < site.cv` are served stale once and refreshed in the background. |
-| `listing_versions` (`lv`, small JSON map) | publish / unpublish / re-date / re-term a post. Bumps `lv._all`, `lv.type:<type>` and `lv.term:<id>` for each term the post had before or after the change | Pages that *used* those listings are stale. |
-| `render_generation` (`gen`) | theme switch, theme/customizer settings, header/footer/sidebar layouts, menus, site identity | *All* R2 copies are stale; they're re-rendered lazily on the next hit, with no mass delete. |
+
+| Counter                                   | Bumped when                                                                                                                                                | Effect                                                                                        |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `content_version` (`cv`)                  | any change that can alter any public output                                                                                                                | Edge-cache entries with `cv < site.cv` are served stale once and refreshed in the background. |
+| `listing_versions` (`lv`, small JSON map) | publish / unpublish / re-date / re-term a post. Bumps `lv._all`, `lv.type:<type>` and `lv.term:<id>` for each term the post had before or after the change | Pages that _used_ those listings are stale.                                                   |
+| `render_generation` (`gen`)               | theme switch, theme/customizer settings, header/footer/sidebar layouts, menus, site identity                                                               | _All_ R2 copies are stale; they're re-rendered lazily on the next hit, with no mass delete.   |
 
 **Dependency tracking (fix for single pages showing out-of-date "Recent posts", related posts, prev/next):**
 Dependencies are recorded automatically by the data loaders, not by hand in templates. Every loader that reads a listing calls `deps.add(scope)`:
+
 - the "Recent posts" widget/block, home page, feeds, and post-type archive → `type:<type>` (or `_all` for mixed lists)
 - related posts by term, and term archives → `term:<id>`
 - prev/next links → `type:<type>` (the neighbours of a post can change whenever any post of that type is published or re-dated)
@@ -100,29 +103,33 @@ Dependencies are recorded automatically by the data loaders, not by hand in temp
 At render, the set of `{scope: version}` actually used is stored in the R2 object's metadata (`deps`). A stored page is fresh only if `gen` matches **and** each recorded dependency version is `>=` the site's current one. So adding a "Recent posts" widget to the sidebar automatically makes every page that shows the sidebar depend on `type:post`, with nothing to configure. Publishing a `product` doesn't touch blog posts that only show `type:post` widgets. To bound metadata size, when a page uses more than 8 term scopes they are collapsed to `type:<type>`.
 
 **Where versions are read (fix for the KV-guard gap):** versions come from **D1, not KV**.
+
 - Each isolate keeps `{cv, lv, gen}` per site it has served. When the copy is older than 30 s, the next request **serves from the current copy immediately** and revalidates it in `ctx.waitUntil` with one indexed read: `SELECT id, content_version, listing_versions, render_generation, config_version FROM sites WHERE id IN (…)`, covering all sites the isolate has seen (read replica via Sessions API).
 - The only request that waits on D1 is the first one in a fresh isolate, which must resolve the site anyway.
 - Cost: at most 1 row read per site per isolate per 30 s, and never more than 1 per Worker request. That's ≤ 100k rows/day = **≤ 2% of the 5M D1 read budget** in the worst case.
 - **Propagation: ≤ ~30 s globally** (plus read-replica lag, usually under a second). This is better than KV's ~60 s, and publishes cost **zero KV writes**.
-- Deviation from the acceptance criterion: a cache hit never *waits* on D1, but an isolate does a background version check at most once every 30 s. I believe this matches the intent of "no D1 query on a cache hit"; the test asserts that the hit path makes no awaited D1 call.
+- Deviation from the acceptance criterion: a cache hit never _waits_ on D1, but an isolate does a background version check at most once every 30 s. I believe this matches the intent of "no D1 query on a cache hit"; the test asserts that the hit path makes no awaited D1 call.
 
 KV now holds only static data (`host:<hostname>` and `site:<id>` config: theme, locale, shard, primary host). It's written only when domains or site settings change, so the KV write budget can't be exhausted by publishing or importing, and the "KV guard" fallback is removed.
 
 ### 1.4 Publish flow, and staying under 10 ms CPU
 
 **CPU strategy.** A 5,000-word post is about 30–60 KB of Tiptap JSON, so the save path is designed to touch it as little as possible:
-- **Single pass over the document.** One hand-written walker validates the node/mark/attribute allow-list *and* emits the sanitized HTML, plain text, word count, heading outline (TOC), and link list together. Zod validates only the envelope (title, slug, status, SEO fields, term ids), never the deep content tree.
+
+- **Single pass over the document.** One hand-written walker validates the node/mark/attribute allow-list _and_ emits the sanitized HTML, plain text, word count, heading outline (TOC), and link list together. Zod validates only the envelope (title, slug, status, SEO fields, term ids), never the deep content tree.
 - **No separate minify pass.** The JSX/block renderer emits no insignificant whitespace by construction.
 - `content_html` is cached on the post row, so rendering the full page reuses it and only wraps the layout around it. Header and footer fragments are pre-rendered (§6.14).
-- Heavy derived work (SEO analysis, readability, keyword density) runs in the browser and is only *stored* by the server.
+- Heavy derived work (SEO analysis, readability, keyword density) runs in the browser and is only _stored_ by the server.
 
 **Phase 1 benchmark gate (moved forward from Phase 3).** `tests/perf/publish-cpu.bench.ts` runs the real save + render code on fixtures of 500, 2,000, 5,000 and 15,000 words with tables, lists, images, embeds and FAQ blocks.
+
 - Inside workerd, timers don't advance during pure CPU work, so the bench runs the same modules under Node/V8 for numbers.
 - Real CPU time is then verified on a deployed preview Worker via Workers Observability `cpuTime`.
 - Budget: **p99 ≤ 5 ms** for the synchronous path at 5,000 words, leaving headroom under the 10 ms limit.
 - If the budget is missed, the queue-render fallback below becomes the default for documents above the measured threshold.
 
 **Flow (one admin request):**
+
 1. Envelope validation + single-pass content walk → one `db.batch([...])`: update post (incl. `content_html`, `content_text`), insert revision, `post_terms` sort keys, `seo_meta`, FTS row, links, auto-redirect if the slug changed, `indexnow_queue`, audit log, **version bumps** (`cv`, affected `lv` scopes). That's one D1 round trip and 0 KV writes.
 2. **Fast path** (doc under threshold): render the page → R2 put with metadata `{etag, gen, deps, cv}`.
    **Fallback path** (large doc, or the CPU-budget guard trips): skip rendering and enqueue `render:post:<id>`. Until the consumer writes R2, the cache/R2 copy is stale and visitors get the previous version (or a D1 render on a cold miss). The editor shows "Published, live within a few seconds".
@@ -132,6 +139,7 @@ KV now holds only static data (`host:<hostname>` and `site:<id>` config: theme, 
 **Importer and bulk operations never bump per item.** Import batches write rows with a `bulk` flag: no per-post render, no IndexNow, no fan-out, and no version bump per batch. When the import finishes, a single finalize step bumps `cv`, all `lv` scopes and `gen` once, enqueues a full sitemap/feed rebuild, and sends one IndexNow batch. The same applies to bulk edit, bulk trash and term merges.
 
 ### 1.5 Cron (2 of the 5 allowed triggers)
+
 - `*/5 * * * *` dispatcher (288 invocations/day ≈ 0.3% of the request budget; scheduled posts go live up to 5 min late). Each tick runs **one** task by priority: scheduled publish → render_queue fallback drain → IndexNow batch → backup continuation → broken-link batch (≤ 40 URLs) → cleanup. Cursor state lives in `jobs`.
 - `17 3 * * *` nightly: start backup job, purge trash > 30 days, expire sessions/invites, prune 404 log, snapshot usage.
 
@@ -139,21 +147,21 @@ KV now holds only static data (`host:<hostname>` and `site:<id>` config: theme, 
 
 ## 2. Key technical decisions
 
-| Area | Choice | Why |
-|---|---|---|
-| Router | Hono 5 | Tiny, fast, first-class Workers + JSX. |
-| Public templates | `hono/jsx` SSR, rendered at publish time | Zero client JS. |
-| ORM | Drizzle (D1 driver) + `drizzle-kit` generating SQL into `/migrations`, applied with `wrangler d1 migrations apply` | FTS5 tables/triggers hand-written in SQL migrations. |
-| Read replicas | D1 Sessions API: public = `first-unconstrained`; admin = bookmark cookie (read-your-writes) | |
-| Admin SPA | **React 19** + Vite + Tailwind v4 + shadcn/ui + TanStack Router/Query | Served as static assets, so its size never touches the Worker. Preact would fight shadcn/ui for little gain. |
-| Editor | **Tiptap 3** (ProseMirror JSON) | Mature block ecosystem; JSON stored, HTML rendered server-side by an allow-list renderer (sanitized by construction). |
-| Images | Browser-side: `@jsquash/avif` + `@jsquash/webp` (WASM) in a Web Worker; widths 320/640/960/1280/1920 + LQIP | One multipart upload per image (1 Worker request), Worker streams parts to R2. |
-| Auth | **Passkeys only** (`@simplewebauthn/server`), challenge in a signed short-lived cookie (no D1 write), sessions in D1 | PBKDF2 at OWASP's 600k iterations can't fit 10 ms CPU. Bootstrap/recovery via one-time invite links printed by a CLI script. Optional Cloudflare Access JWT check in front of admin. |
-| Usage page | Cloudflare **GraphQL Analytics API** (Workers invocations, D1 rows read/written, KV ops, R2 ops), plus internal counters for KV writes / AI / IndexNow | Exact numbers with zero per-view writes. Needs a read-only API token (optional; without it the page shows internal estimates only). |
-| Custom domains | Workers Custom Domains API from the superadmin UI if `CF_API_TOKEN` (Workers Routes:Edit + Zone:Read) is set; otherwise step-by-step instructions | |
-| Themes | **One builder theme ("Atlas") with a Kadence-style header/footer builder, sidebar manager and customizer**, shipped with two starter presets (Blog, Business). Compiled into the Worker; layouts and settings are data, editable at runtime (§6.14) | Uploading theme *code* at runtime would need Dynamic Workers (paid). Our own implementation of the same *kind* of features; no code, assets or branding taken from Kadence. |
-| Lint/format | Biome | Fast, single tool. |
-| Tests | Vitest + `@cloudflare/vitest-pool-workers` (real D1/KV/R2/Queues in Miniflare) for the Worker; Vitest + Testing Library for admin; Playwright + Lighthouse CI for themes | |
+| Area             | Choice                                                                                                                                                                                                                                              | Why                                                                                                                                                                                  |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Router           | Hono 5                                                                                                                                                                                                                                              | Tiny, fast, first-class Workers + JSX.                                                                                                                                               |
+| Public templates | `hono/jsx` SSR, rendered at publish time                                                                                                                                                                                                            | Zero client JS.                                                                                                                                                                      |
+| ORM              | Drizzle (D1 driver) + `drizzle-kit` generating SQL into `/migrations`, applied with `wrangler d1 migrations apply`                                                                                                                                  | FTS5 tables/triggers hand-written in SQL migrations.                                                                                                                                 |
+| Read replicas    | D1 Sessions API: public = `first-unconstrained`; admin = bookmark cookie (read-your-writes)                                                                                                                                                         |                                                                                                                                                                                      |
+| Admin SPA        | **React 19** + Vite + Tailwind v4 + shadcn/ui + TanStack Router/Query                                                                                                                                                                               | Served as static assets, so its size never touches the Worker. Preact would fight shadcn/ui for little gain.                                                                         |
+| Editor           | **Tiptap 3** (ProseMirror JSON)                                                                                                                                                                                                                     | Mature block ecosystem; JSON stored, HTML rendered server-side by an allow-list renderer (sanitized by construction).                                                                |
+| Images           | Browser-side: `@jsquash/avif` + `@jsquash/webp` (WASM) in a Web Worker; widths 320/640/960/1280/1920 + LQIP                                                                                                                                         | One multipart upload per image (1 Worker request), Worker streams parts to R2.                                                                                                       |
+| Auth             | **Passkeys only** (`@simplewebauthn/server`), challenge in a signed short-lived cookie (no D1 write), sessions in D1                                                                                                                                | PBKDF2 at OWASP's 600k iterations can't fit 10 ms CPU. Bootstrap/recovery via one-time invite links printed by a CLI script. Optional Cloudflare Access JWT check in front of admin. |
+| Usage page       | Cloudflare **GraphQL Analytics API** (Workers invocations, D1 rows read/written, KV ops, R2 ops), plus internal counters for KV writes / AI / IndexNow                                                                                              | Exact numbers with zero per-view writes. Needs a read-only API token (optional; without it the page shows internal estimates only).                                                  |
+| Custom domains   | Workers Custom Domains API from the superadmin UI if `CF_API_TOKEN` (Workers Routes:Edit + Zone:Read) is set; otherwise step-by-step instructions                                                                                                   |                                                                                                                                                                                      |
+| Themes           | **One builder theme ("Atlas") with a Kadence-style header/footer builder, sidebar manager and customizer**, shipped with two starter presets (Blog, Business). Compiled into the Worker; layouts and settings are data, editable at runtime (§6.14) | Uploading theme _code_ at runtime would need Dynamic Workers (paid). Our own implementation of the same _kind_ of features; no code, assets or branding taken from Kadence.          |
+| Lint/format      | Biome                                                                                                                                                                                                                                               | Fast, single tool.                                                                                                                                                                   |
+| Tests            | Vitest + `@cloudflare/vitest-pool-workers` (real D1/KV/R2/Queues in Miniflare) for the Worker; Vitest + Testing Library for admin; Playwright + Lighthouse CI for themes                                                                            |                                                                                                                                                                                      |
 
 ---
 
@@ -429,6 +437,7 @@ CREATE UNIQUE INDEX posts_path   ON posts(site_id, path) WHERE path IS NOT NULL;
 CREATE UNIQUE INDEX posts_slug   ON posts(site_id, type, IFNULL(parent_id,0), IFNULL(locale,''), slug);
 CREATE INDEX posts_public  ON posts(site_id, type, status, published_at DESC);
 CREATE INDEX posts_admin   ON posts(site_id, type, status, updated_at DESC);
+CREATE INDEX posts_recent  ON posts(site_id, type, updated_at DESC);              -- "All" tab (0004)
 CREATE INDEX posts_author  ON posts(site_id, author_id, status, published_at DESC);
 CREATE INDEX posts_tree    ON posts(site_id, parent_id, menu_order);
 CREATE INDEX posts_i18n    ON posts(site_id, translation_group) WHERE translation_group IS NOT NULL;
@@ -624,16 +633,19 @@ CREATE VIRTUAL TABLE posts_fts USING fts5(
 ```
 
 Notes:
+
 - Reusable blocks are `posts.type='block'` (like WordPress `wp_block`), referenced from content by id.
 - FTS rows are written in the same `batch()` as the post update (no triggers needed with contentless tables). Only published posts are indexed for public search; admin search uses `posts_admin` + title prefix.
 - Imported WordPress IDs/URLs are stored in `post_meta` (`_wp_id`, `_wp_url`) and generate `redirects` rows with `origin='import'`.
 
 ### 4.3 KV layout (`CONFIG`)
+
 - `host:<hostname>` → `{ siteId }` (written only when domains change)
 - `site:<id>` → `{ handle, shard, theme, locale, tz, primaryHost, trailingSlash, flags }` (written only when site settings change)
 - **No versions in KV.** Publishing, scheduled publishing, comments and imports perform **zero** KV writes.
 
 ### 4.4 R2 layout
+
 - `STORE` (private): `sites/<id>/html/<path>/index.html`, `sites/<id>/sitemaps/*.xml`, `sites/<id>/feeds/*`, `sites/<id>/redirects.json`, `sites/<id>/llms.txt`, `backups/<date>/<site>/<table>-<n>.ndjson`
 - `MEDIA` (public via `MEDIA_HOST`): `s/<site>/<yyyy>/<mm>/<id>-<hash>/<w>.avif|.webp`, `original.<ext>` — content-hashed names, `Cache-Control: public, max-age=31536000, immutable`.
 
@@ -659,7 +671,7 @@ Notes:
 
 6.4 **404 monitor** — no write per 404: an in-isolate counter batches paths and flushes at most once per 60 s per isolate via `waitUntil` (upsert, `hits = hits + n`), with a hard daily cap on 404 writes. Scanner traffic never reaches the Worker in the first place (§6.13); the in-Worker list is only a backstop for `workers.dev` and zones where the rules aren't installed.
 
-6.5 *(removed: there's no KV write guard any more, since versions live in D1; see §1.3)*
+6.5 _(removed: there's no KV write guard any more, since versions live in D1; see §1.3)_
 
 6.6 **Search** — `/search?q=` is server-rendered (no JS), one FTS5 query, cached in the edge cache by query string with the site's `cv`. Noindexed by default.
 
@@ -677,19 +689,20 @@ Notes:
 
 6.13 **Edge protection before the Worker (WAF, free tier).** WAF rules run before Workers on custom domains, so blocked requests **don't use the 100k request budget**. Free plan per zone: 5 custom rules + 1 rate-limiting rule (IP-based, 10 s period, 10 s block). Regex (`matches`) is not available on Free, so rules use `starts_with` / `ends_with` / `contains` / `in {}`. Every rule is scoped with `http.host in {<masterPress hostnames on this zone>}` so other apps on the same zone are unaffected.
 
-| # | Rule (action) | Expression (abridged) |
-|---|---|---|
-| C1 | **Block scanners** (segment-exact, so slugs like `/wp-admin-tips/` stay reachable) | `ends_with(path,".php")` (masterPress serves no PHP), `starts_with(path,"/wp-admin")`, `/xmlrpc`, `/.env`, `/.git`, `/.aws`, `/cgi-bin`, `/phpmyadmin`, `/vendor/phpunit`, `ends_with(path,".asp")`/`".aspx"`/`".jsp"`. **Not blocked:** `/wp-content/uploads/*`, which an imported WordPress site needs so old image URLs 301 to the new media |
-| C2 | **Block unexpected methods/POSTs** | method not in `{GET HEAD POST OPTIONS}`, or `POST` to a public host whose path isn't `/_mp/comment` |
-| C3 | **Block empty / obviously fake user agents** | `http.user_agent eq ""` or a short list of known attack-tool UAs |
-| C4–C5 | reserved for you | |
-| R1 | **Rate limit** (the single free rule) | `ends_with(path,"/search")` (covers `/xx/search`) or `starts_with(path,"/_mp/comment")` or `starts_with(path,"/api/v1/auth/")`. Free-plan rate-limit expressions may only use the URI path, so this is path-only (auth paths exist only on the admin host anyway): **> 10 requests / 10 s per IP → block 10 s** |
+| #     | Rule (action)                                                                      | Expression (abridged)                                                                                                                                                                                                                                                                                                                           |
+| ----- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| C1    | **Block scanners** (segment-exact, so slugs like `/wp-admin-tips/` stay reachable) | `ends_with(path,".php")` (masterPress serves no PHP), `starts_with(path,"/wp-admin")`, `/xmlrpc`, `/.env`, `/.git`, `/.aws`, `/cgi-bin`, `/phpmyadmin`, `/vendor/phpunit`, `ends_with(path,".asp")`/`".aspx"`/`".jsp"`. **Not blocked:** `/wp-content/uploads/*`, which an imported WordPress site needs so old image URLs 301 to the new media |
+| C2    | **Block unexpected methods/POSTs**                                                 | method not in `{GET HEAD POST OPTIONS}`, or `POST` to a public host whose path isn't `/_mp/comment`                                                                                                                                                                                                                                             |
+| C3    | **Block empty / obviously fake user agents**                                       | `http.user_agent eq ""` or a short list of known attack-tool UAs                                                                                                                                                                                                                                                                                |
+| C4–C5 | reserved for you                                                                   |                                                                                                                                                                                                                                                                                                                                                 |
+| R1    | **Rate limit** (the single free rule)                                              | `ends_with(path,"/search")` (covers `/xx/search`) or `starts_with(path,"/_mp/comment")` or `starts_with(path,"/api/v1/auth/")`. Free-plan rate-limit expressions may only use the URI path, so this is path-only (auth paths exist only on the admin host anyway): **> 10 requests / 10 s per IP → block 10 s**                                 |
 
-Install: `scripts/waf.ts` (also offered when you attach a domain) applies these idempotently through the Rulesets API (`http_request_firewall_custom` + `http_ratelimit` phase entrypoints). It needs the optional API token with *Zone WAF: Edit*; without one, the README has copy-paste expressions. Bot Fight Mode (free toggle) is documented as optional. It's not enabled by default, because it can't be skipped per path and may challenge legitimate tools. The in-Worker scanner list and the D1 `auth_throttle` stay as a backstop (for `workers.dev` and zones without the rules).
+Install: `scripts/waf.ts` (also offered when you attach a domain) applies these idempotently through the Rulesets API (`http_request_firewall_custom` + `http_ratelimit` phase entrypoints). It needs the optional API token with _Zone WAF: Edit_; without one, the README has copy-paste expressions. Bot Fight Mode (free toggle) is documented as optional. It's not enabled by default, because it can't be skipped per path and may challenge legitimate tools. The in-Worker scanner list and the D1 `auth_throttle` stay as a backstop (for `workers.dev` and zones without the rules).
 
 6.14 **Theme system: "Atlas" builder theme (Kadence-style feature set, our own implementation)**
 
-*Customizer (global, per site):*
+_Customizer (global, per site):_
+
 - **Colors:** 9-slot palette with light and dark variants, plus link and button colors.
 - **Typography:** body and heading fonts from a bundled set of self-hosted woff2 fonts or system stacks, with size scale, weights and line height.
 - **Layout:** container, content, narrow and sidebar widths; spacing scale; border radius.
@@ -701,7 +714,8 @@ Install: `scripts/waf.ts` (also offered when you attach a domain) applies these 
   - featured image placement, author box, related posts, prev/next
   - archive card layout (grid or list, columns, excerpt length)
 
-*Header builder (desktop and mobile edited independently):*
+_Header builder (desktop and mobile edited independently):_
+
 - **Structure:** 3 rows (top, main, bottom) × 5 slots (left, center-left, center, center-right, right).
 - **Elements** (drag and drop): logo/site identity, primary nav, secondary nav, search (inline form or icon → popover form), button ×2, HTML/text (block content), social icons, divider, contact info, widget area, language switcher (hreflang-aware), mobile toggle and mobile nav.
 - **Row options:** height, background, border, contained or full width, per-device visibility.
@@ -714,68 +728,74 @@ Install: `scripts/waf.ts` (also offered when you attach a domain) applies these 
   - mobile submenus use `<details>`
   - the off-canvas mobile drawer uses the HTML `popover` attribute and a `popovertarget` button
 
-*Footer builder:*
+_Footer builder:_
+
 - **Structure:** 3 rows × 1–6 columns with layout presets (equal, 2:1, 1:2, 1:1:2, …) and per-breakpoint stacking.
 - **Elements:** widget areas 1–6, footer nav, copyright with tokens `{year}` / `{site_title}`, social icons, HTML, logo.
 
-*Sidebars:*
+_Sidebars:_
+
 - **Content:** unlimited named sidebars. Each is a block document built from the same editor blocks, plus dynamic blocks: recent posts, related posts, categories, tag cloud, search form, menu, social, author box, sticky TOC.
 - **Assignment:** by conditions, with a per-post override.
 - **Sticky:** sticky sidebar via CSS.
 
-*Hooks (similar to Kadence's "Elements"):* inject block content at named points (before header, after title, before content, after content, before footer) with include/exclude conditions. Example: a CTA after every post in category X.
+_Hooks (similar to Kadence's "Elements"):_ inject block content at named points (before header, after title, before content, after content, before footer) with include/exclude conditions. Example: a CTA after every post in category X.
 
-*Conditional parts:* several headers, footers or sidebars can exist; the most specific condition wins, with ties broken by `priority`.
+_Conditional parts:_ several headers, footers or sidebars can exist; the most specific condition wins, with ties broken by `priority`.
 
-*Per-post overrides* (post_meta `_mp_layout`): hide header, footer, title or sidebar; transparent header; content width; sidebar choice.
+_Per-post overrides_ (post_meta `_mp_layout`): hide header, footer, title or sidebar; transparent header; content width; sidebar choice.
 
-*Storage:* layouts in `theme_parts`, customizer values in `settings` (`theme.atlas`). Saving any of these bumps `gen` once.
+_Storage:_ layouts in `theme_parts`, customizer values in `settings` (`theme.atlas`). Saving any of these bumps `gen` once.
 
-*Live preview at zero Worker cost:* the theme package is isomorphic (no Worker APIs), so the admin builder renders the preview iframe **in the browser** with the same code and a one-time sample-data fetch. Dragging an element costs no requests; only Save does.
+_Live preview at zero Worker cost:_ the theme package is isomorphic (no Worker APIs), so the admin builder renders the preview iframe **in the browser** with the same code and a one-time sample-data fetch. Dragging an element costs no requests; only Save does.
 
-*Render performance:* on save, static parts of headers, footers and sidebars are pre-rendered into HTML fragments and cached in R2 and isolate memory. Per page, only these are rendered:
+_Render performance:_ on save, static parts of headers, footers and sidebars are pre-rendered into HTML fragments and cached in R2 and isolate memory. Per page, only these are rendered:
+
 - `aria-current` on the active menu item (placeholder replacement)
 - the language-switcher URL
 - dynamic blocks such as "Recent posts", which record their listing dependencies (§1.3)
 
 Customizer output is a ~1–2 KB block of CSS variables inlined with critical CSS. The shared base stylesheet is one hashed static file.
 
-*Starter presets (the "2 starter themes"):* **Blog** has logo left / nav right, a right sidebar (search, recent posts, categories) and a 3-column footer. **Business** has a top bar (contact + social), a transparent header with a CTA button on the home page, full-width pages and a 4-column footer. One click applies a preset's layouts, customizer settings and demo menus. Presets are plain JSON, so more can be added without code.
+_Starter presets (the "2 starter themes"):_ **Blog** has logo left / nav right, a right sidebar (search, recent posts, categories) and a 3-column footer. **Business** has a top bar (contact + social), a transparent header with a CTA button on the home page, full-width pages and a 4-column footer. One click applies a preset's layouts, customizer settings and demo menus. Presets are plain JSON, so more can be added without code.
 
-*Theme tests:* no `<script>` in output except the speculation-rules JSON and opt-in Turnstile/analytics; every `<img>` has width and height; fixed header row heights (CLS ≈ 0); keyboard navigation and focus order of menus and the drawer (Playwright + axe); Lighthouse CI on both presets.
+_Theme tests:_ no `<script>` in output except the speculation-rules JSON and opt-in Turnstile/analytics; every `<img>` has width and height; fixed header row heights (CLS ≈ 0); keyboard navigation and focus order of menus and the drawer (Playwright + axe); Lighthouse CI on both presets.
 
-*Out of scope:* e-commerce/cart elements.
+_Out of scope:_ e-commerce/cart elements.
 
 ---
 
 ## 7. Build phases & exit criteria
 
-| Phase | Scope | Exit tests |
-|---|---|---|
-| 1 | Monorepo, wrangler.jsonc, migrations, site resolution + D1 version revalidation, DAL + tenancy, passkey auth, sessions, RBAC (`memberships`), setup script, WAF script, superadmin sites/domains/users. **CPU benchmark harness**: the single-pass content walker/renderer and save path built first and benchmarked on 500–15,000-word fixtures | tenancy suite + schema index-rule test, auth/RBAC suite, resolver/version tests (monotonic `>=`, refresh de-dup, no loop), **publish CPU p99 ≤ 5 ms @ 5k words** (else queue-render becomes default), `wrangler deploy --dry-run` |
-| 2 | Posts/pages/CPT/fields/taxonomies, revisions/autosave/trash/schedule, media pipeline, admin editor | DAL + API tests, browser image-encode unit tests, Playwright editor flow |
-| 3 | Atlas theme + presets, header/footer/sidebar/hook builder + customizer UI with in-browser preview, render pipeline, edge cache + R2 + SWR, dependency tracking, publish flow + queue-render fallback, menus | pipeline tests (no *awaited* D1 call on a cache hit — asserted via binding spies), dependency tests (publishing a post marks exactly the right pages stale), theme a11y/no-JS tests, Lighthouse CI |
-| 4 | SEO: meta/robots/canonical, SERP preview, analyzer, JSON-LD graph, OG/X, sitemaps, robots/llms, hreflang, IndexNow, redirects, 404 monitor | schema validation tests against schema.org shapes, sitemap XSD validation, redirect matrix tests |
-| 5 | Importer, FTS search, feeds, backups, cron/queue, usage dashboard, broken links, AI helper (off) | feed validation, cron tick CPU/subrequest budget tests, importer fixtures (real WXR samples) |
-| 6 | Perf audit, security review, docs, seed data | Lighthouse 100 mobile, CSP/headers tests, full README walkthrough on a clean account |
+| Phase | Scope                                                                                                                                                                                                                                                                                                                                            | Exit tests                                                                                                                                                                                                                        |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | Monorepo, wrangler.jsonc, migrations, site resolution + D1 version revalidation, DAL + tenancy, passkey auth, sessions, RBAC (`memberships`), setup script, WAF script, superadmin sites/domains/users. **CPU benchmark harness**: the single-pass content walker/renderer and save path built first and benchmarked on 500–15,000-word fixtures | tenancy suite + schema index-rule test, auth/RBAC suite, resolver/version tests (monotonic `>=`, refresh de-dup, no loop), **publish CPU p99 ≤ 5 ms @ 5k words** (else queue-render becomes default), `wrangler deploy --dry-run` |
+| 2     | Posts/pages/CPT/fields/taxonomies, revisions/autosave/trash/schedule, media pipeline, admin editor                                                                                                                                                                                                                                               | DAL + API tests, browser image-encode unit tests, Playwright editor flow                                                                                                                                                          |
+| 3     | Atlas theme + presets, header/footer/sidebar/hook builder + customizer UI with in-browser preview, render pipeline, edge cache + R2 + SWR, dependency tracking, publish flow + queue-render fallback, menus                                                                                                                                      | pipeline tests (no _awaited_ D1 call on a cache hit — asserted via binding spies), dependency tests (publishing a post marks exactly the right pages stale), theme a11y/no-JS tests, Lighthouse CI                                |
+| 4     | SEO: meta/robots/canonical, SERP preview, analyzer, JSON-LD graph, OG/X, sitemaps, robots/llms, hreflang, IndexNow, redirects, 404 monitor                                                                                                                                                                                                       | schema validation tests against schema.org shapes, sitemap XSD validation, redirect matrix tests                                                                                                                                  |
+| 5     | Importer, FTS search, feeds, backups, cron/queue, usage dashboard, broken links, AI helper (off)                                                                                                                                                                                                                                                 | feed validation, cron tick CPU/subrequest budget tests, importer fixtures (real WXR samples)                                                                                                                                      |
+| 6     | Perf audit, security review, docs, seed data                                                                                                                                                                                                                                                                                                     | Lighthouse 100 mobile, CSP/headers tests, full README walkthrough on a clean account                                                                                                                                              |
 
 ---
 
 ## 8. Decisions and open questions
 
 Decided (2026-12-10):
+
 - **Auth:** passkeys only (no passwords). Recovery = superadmin-issued invite link (`pnpm invite`).
 - **Multilingual:** languages live inside one site under `/xx/` path prefixes (default locale unprefixed); posts in different languages are linked by `translation_group` for hreflang.
 - **Cron:** every 5 minutes (`*/5 * * * *`) + nightly (`17 3 * * *`).
 - **Propagation:** ≤ ~30 s via D1 versions, no KV (rev 2).
 
 Still open (not blocking; config only):
+
 1. Domains: which hostnames are the admin host and the media host? (`ADMIN_HOST` / `MEDIA_HOST` vars in `wrangler.jsonc`.)
 2. Optional Cloudflare API token (Account Analytics: Read; Workers Routes: Edit; Zone WAF: Edit). Everything works without it; the usage page, domain automation and `pnpm waf` need it.
 
 ---
 
 ## Revision log
+
 - **rev 2 (2026-12-10)** — review fixes:
   1. Cache freshness check uses monotonic `>=`, with refresh de-duplication.
   2. Listing dependency tracking (`deps` per page, `lv` scopes per type/term) so dynamic parts on single pages stay current.

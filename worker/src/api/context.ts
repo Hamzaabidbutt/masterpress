@@ -17,6 +17,8 @@ export interface SiteCtx {
   id: number;
   shard: string;
   name: string;
+  locale: string;
+  timezone: string;
 }
 
 export type AppEnv = {
@@ -126,14 +128,21 @@ export const siteContext: MiddlewareHandler<AppEnv> = async (c, next) => {
   const row = await c
     .get('cdb')
     .prepare(
-      `SELECT s.id, s.shard, s.name, m.role FROM sites s
+      `SELECT s.id, s.shard, s.name, s.locale, s.timezone, m.role FROM sites s
        LEFT JOIN memberships m ON m.site_id = s.id AND m.user_id = ?
        WHERE s.id = ? AND s.deleted_at IS NULL`,
     )
     .bind(u.userId, siteId)
-    .first<{ id: number; shard: string; name: string; role: Role | null }>();
+    .first<{
+      id: number;
+      shard: string;
+      name: string;
+      locale: string;
+      timezone: string;
+      role: Role | null;
+    }>();
   if (!row || (!row.role && !u.isSuperadmin)) throw new HTTPException(404, { message: 'Site not found' });
-  c.set('site', { id: row.id, shard: row.shard, name: row.name });
+  c.set('site', { id: row.id, shard: row.shard, name: row.name, locale: row.locale, timezone: row.timezone });
   c.set('actor', { userId: u.userId, isSuperadmin: u.isSuperadmin, role: row.role });
   await next();
 };
@@ -157,16 +166,22 @@ export async function audit(c: Ctx, e: Omit<AuditEntry, 'ipHash' | 'userId'> & {
   }).run();
 }
 
+/** Raw request body with a byte cap (checked against Content-Length first, then the actual size). */
+export async function readText(c: Ctx, maxBytes: number): Promise<string> {
+  const len = Number(c.req.header('content-length') ?? 0);
+  if (len > maxBytes) throw new HTTPException(413, { message: 'Body too large' });
+  const buf = await c.req.arrayBuffer();
+  if (buf.byteLength > maxBytes) throw new HTTPException(413, { message: 'Body too large' });
+  return new TextDecoder().decode(buf);
+}
+
 /** Parse a JSON body with a size cap and a Zod schema. */
 export async function readJson<T>(
   c: Ctx,
   schema: { parse(v: unknown): T },
   maxBytes = 64 * 1024,
 ): Promise<T> {
-  const len = Number(c.req.header('content-length') ?? 0);
-  if (len > maxBytes) throw new HTTPException(413, { message: 'Body too large' });
-  const text = await c.req.text();
-  if (text.length > maxBytes) throw new HTTPException(413, { message: 'Body too large' });
+  const text = await readText(c, maxBytes);
   let data: unknown;
   try {
     data = JSON.parse(text);
