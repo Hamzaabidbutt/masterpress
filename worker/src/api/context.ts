@@ -1,0 +1,177 @@
+/**
+ * Admin API plumbing: per-request DB session (read-your-writes via bookmark), security headers,
+ * CSRF, session loading, site context + RBAC.
+ */
+import { type Actor, type Capability, can } from '@masterpress/shared/auth';
+import type { Role } from '@masterpress/shared/schemas';
+import type { Context, MiddlewareHandler } from 'hono';
+import { getCookie } from 'hono/cookie';
+import { HTTPException } from 'hono/http-exception';
+import { type AuditEntry, auditStatement } from '../auth/audit';
+import { ipHash } from '../auth/crypto';
+import { loadSession, SESSION_COOKIE, type SessionUser } from '../auth/sessions';
+import { normalizeHost } from '../core/site';
+import type { Env } from '../env';
+
+export interface SiteCtx {
+  id: number;
+  shard: string;
+  name: string;
+}
+
+export type AppEnv = {
+  Bindings: Env;
+  Variables: {
+    /** Control-DB session handle (Sessions API). */
+    cdb: D1DatabaseSession | D1Database;
+    user: SessionUser | null;
+    actor: Actor;
+    site: SiteCtx;
+  };
+};
+export type Ctx = Context<AppEnv>;
+
+const BOOKMARK_RE = /^[\w.:-]{1,200}$/;
+
+export const dbSession: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const bm = c.req.header('x-mp-bookmark');
+  const db = c.env.DB;
+  const session =
+    typeof db.withSession === 'function'
+      ? db.withSession(bm && BOOKMARK_RE.test(bm) ? bm : 'first-primary')
+      : null;
+  c.set('cdb', session ?? db);
+  await next();
+  const out = session?.getBookmark();
+  if (out) c.header('x-mp-bookmark', out);
+};
+
+export const adminHeaders: MiddlewareHandler<AppEnv> = async (c, next) => {
+  await next();
+  c.header('cache-control', 'no-store');
+  c.header('x-content-type-options', 'nosniff');
+  c.header('referrer-policy', 'same-origin');
+  c.header('x-frame-options', 'DENY');
+  c.header('cross-origin-opener-policy', 'same-origin');
+};
+
+/** Origins the admin accepts. Production: https://ADMIN_HOST only. */
+export function adminOrigins(env: Env, reqUrl: string): string[] {
+  const host = normalizeHost(env.ADMIN_HOST) ?? env.ADMIN_HOST;
+  const origins = [`https://${host}`];
+  if (env.ENVIRONMENT !== 'production') {
+    const u = new URL(reqUrl);
+    if (normalizeHost(u.host) === host) origins.push(u.origin);
+  }
+  return origins;
+}
+
+export function rpId(env: Env): string {
+  return normalizeHost(env.ADMIN_HOST) ?? env.ADMIN_HOST;
+}
+
+/**
+ * CSRF: every non-safe method needs (1) an Origin equal to the admin origin, (2) the custom
+ * `X-MP-Request: 1` header (forces a CORS preflight cross-site, which we never grant), and
+ * (3) Sec-Fetch-Site, when sent, of same-origin. Session cookie is SameSite=Strict on top.
+ */
+export const csrf: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const m = c.req.method;
+  if (m !== 'GET' && m !== 'HEAD' && m !== 'OPTIONS') {
+    const origin = c.req.header('origin');
+    const sfs = c.req.header('sec-fetch-site');
+    if (
+      !origin ||
+      !adminOrigins(c.env, c.req.url).includes(origin) ||
+      c.req.header('x-mp-request') !== '1' ||
+      (sfs !== undefined && sfs !== 'same-origin')
+    ) {
+      throw new HTTPException(403, { message: 'CSRF check failed' });
+    }
+  }
+  await next();
+};
+
+export const sessionLoader: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const user = await loadSession(c.get('cdb'), getCookie(c, SESSION_COOKIE), (p) =>
+    c.executionCtx.waitUntil(p),
+  );
+  c.set('user', user);
+  await next();
+};
+
+export const requireUser: MiddlewareHandler<AppEnv> = async (c, next) => {
+  if (!c.get('user')) throw new HTTPException(401, { message: 'Sign in required' });
+  await next();
+};
+
+export const requireSuperadmin: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const u = c.get('user');
+  if (!u) throw new HTTPException(401, { message: 'Sign in required' });
+  if (!u.isSuperadmin) throw new HTTPException(403, { message: 'Superadmin only' });
+  c.set('actor', { userId: u.userId, isSuperadmin: true, role: null });
+  await next();
+};
+
+/**
+ * Site context from `X-MP-Site`. Members get their role; superadmins may act on any live site.
+ * Anyone else gets 404 (not 403), so site ids can't be probed.
+ */
+export const siteContext: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const u = c.get('user');
+  if (!u) throw new HTTPException(401, { message: 'Sign in required' });
+  const raw = c.req.header('x-mp-site');
+  const siteId = raw && /^\d{1,12}$/.test(raw) ? Number(raw) : 0;
+  if (!siteId) throw new HTTPException(400, { message: 'X-MP-Site header required' });
+  const row = await c
+    .get('cdb')
+    .prepare(
+      `SELECT s.id, s.shard, s.name, m.role FROM sites s
+       LEFT JOIN memberships m ON m.site_id = s.id AND m.user_id = ?
+       WHERE s.id = ? AND s.deleted_at IS NULL`,
+    )
+    .bind(u.userId, siteId)
+    .first<{ id: number; shard: string; name: string; role: Role | null }>();
+  if (!row || (!row.role && !u.isSuperadmin)) throw new HTTPException(404, { message: 'Site not found' });
+  c.set('site', { id: row.id, shard: row.shard, name: row.name });
+  c.set('actor', { userId: u.userId, isSuperadmin: u.isSuperadmin, role: row.role });
+  await next();
+};
+
+export function requireCap(cap: Capability): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    if (!can(c.get('actor'), cap)) throw new HTTPException(403, { message: `Missing capability ${cap}` });
+    await next();
+  };
+}
+
+export async function clientIpHash(c: Ctx): Promise<string | null> {
+  return ipHash(c.env.SESSION_SECRET, c.req.header('cf-connecting-ip'));
+}
+
+export async function audit(c: Ctx, e: Omit<AuditEntry, 'ipHash' | 'userId'> & { userId?: number | null }) {
+  await auditStatement(c.get('cdb'), {
+    userId: c.get('user')?.userId ?? null,
+    ...e,
+    ipHash: await clientIpHash(c),
+  }).run();
+}
+
+/** Parse a JSON body with a size cap and a Zod schema. */
+export async function readJson<T>(
+  c: Ctx,
+  schema: { parse(v: unknown): T },
+  maxBytes = 64 * 1024,
+): Promise<T> {
+  const len = Number(c.req.header('content-length') ?? 0);
+  if (len > maxBytes) throw new HTTPException(413, { message: 'Body too large' });
+  const text = await c.req.text();
+  if (text.length > maxBytes) throw new HTTPException(413, { message: 'Body too large' });
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new HTTPException(400, { message: 'Invalid JSON' });
+  }
+  return schema.parse(data);
+}

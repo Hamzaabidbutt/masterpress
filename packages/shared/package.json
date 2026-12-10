@@ -8,7 +8,8 @@
     "./blocks": "./src/blocks/index.ts",
     "./schemas": "./src/schemas/index.ts",
     "./util": "./src/util/index.ts",
-    "./publish": "./src/publish/index.ts"
+    "./publish": "./src/publish/index.ts",
+    "./auth": "./src/auth/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

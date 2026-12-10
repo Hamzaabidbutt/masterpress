@@ -17,7 +17,7 @@ export function escapeHtml(s: string): string {
 }
 
 const SAFE_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:']);
-// eslint-disable-next-line no-control-regex
+// biome-ignore lint/suspicious/noControlCharactersInRegex: stripping control characters is the point
 const CONTROL_AND_SPACE = /[\u0000- \u007f-\u009f]/g;
 
 /**

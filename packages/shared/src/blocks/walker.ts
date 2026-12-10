@@ -138,7 +138,8 @@ class Walker {
   }
 
   run(doc: unknown): WalkResult {
-    if (!doc || typeof doc !== 'object' || (doc as JsonNode).type !== 'doc') this.fail('Document must be {type:"doc"}');
+    if (!doc || typeof doc !== 'object' || (doc as JsonNode).type !== 'doc')
+      this.fail('Document must be {type:"doc"}');
     this.children(doc as JsonNode, 0);
     let html = this.html;
     if (this.hasToc) html = html.split(TOC_PLACEHOLDER).join(this.tocHtml());
@@ -222,7 +223,8 @@ class Walker {
         if (c !== undefined) {
           if (!Array.isArray(c)) this.fail('content must be an array');
           for (const t of c as JsonNode[]) {
-            if (t?.type !== 'text' || typeof t.text !== 'string') this.fail('codeBlock may only contain text');
+            if (t?.type !== 'text' || typeof t.text !== 'string')
+              this.fail('codeBlock may only contain text');
             this.html += escapeHtml(t.text);
             this.textParts.push(t.text);
           }
@@ -377,7 +379,10 @@ class Walker {
     if (/^[a-z][a-z0-9+.-]*:/i.test(href)) {
       internal = false;
       if (/^https?:\/\//i.test(href)) {
-        const host = href.slice(href.indexOf('//') + 2).split(/[/?#:]/, 1)[0]!.toLowerCase();
+        const host = href
+          .slice(href.indexOf('//') + 2)
+          .split(/[/?#:]/, 1)[0]!
+          .toLowerCase();
         internal = this.hosts.has(host);
       }
     }

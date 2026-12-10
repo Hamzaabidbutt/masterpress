@@ -11,7 +11,10 @@ const slug = z
   .string()
   .min(1)
   .max(200)
-  .regex(/^[\p{Ll}\p{Lo}\p{N}]+(?:-[\p{Ll}\p{Lo}\p{N}]+)*$/u, 'lowercase letters, numbers and single hyphens');
+  .regex(
+    /^[\p{Ll}\p{Lo}\p{N}]+(?:-[\p{Ll}\p{Lo}\p{N}]+)*$/u,
+    'lowercase letters, numbers and single hyphens',
+  );
 
 export const Hostname = z
   .string()
@@ -24,9 +27,7 @@ export const Locale = z.string().regex(/^[a-z]{2,3}(-[A-Z]{2})?$/, 'BCP 47 langu
 
 export const SiteCreate = z.object({
   name: z.string().trim().min(1).max(120),
-  handle: z
-    .string()
-    .regex(/^[a-z][a-z0-9-]{1,30}$/, '2–31 chars, lowercase, starts with a letter'),
+  handle: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/, '2–31 chars, lowercase, starts with a letter'),
   locale: Locale.default('en'),
   timezone: z.string().min(1).max(64).default('UTC'),
   theme: z.literal('atlas').default('atlas'),
@@ -83,7 +84,10 @@ export const SeoInput = z.object({
  * single-pass walker (packages/shared/blocks), not by Zod, to keep the save path inside 10 ms CPU.
  */
 export const PostSave = z.object({
-  type: z.string().regex(/^[a-z][a-z0-9_]{0,31}$/).default('post'),
+  type: z
+    .string()
+    .regex(/^[a-z][a-z0-9_]{0,31}$/)
+    .default('post'),
   title: z.string().max(500),
   slug: slug.optional(),
   status: PostStatus.default('draft'),

@@ -44,9 +44,18 @@ export function makeDoc(targetWords: number, seed = 42) {
           {
             type: 'text',
             text: sentence(2),
-            marks: [{ type: 'link', attrs: { href: r() < 0.5 ? `/blog/post-${section}/` : `https://example.org/${section}` } }],
+            marks: [
+              {
+                type: 'link',
+                attrs: { href: r() < 0.5 ? `/blog/post-${section}/` : `https://example.org/${section}` },
+              },
+            ],
           },
-          { type: 'text', text: ` ${sentence(Math.floor(n / 3) - 5)}.`, marks: r() < 0.2 ? [{ type: 'italic' }] : [] },
+          {
+            type: 'text',
+            text: ` ${sentence(Math.floor(n / 3) - 5)}.`,
+            marks: r() < 0.2 ? [{ type: 'italic' }] : [],
+          },
         ],
       });
       words += n;
@@ -87,7 +96,11 @@ export function makeDoc(targetWords: number, seed = 42) {
       });
       words += 60;
     } else if (kind < 0.94) {
-      content.push({ type: 'codeBlock', attrs: { language: 'ts' }, content: [{ type: 'text', text: `const x = "${sentence(10)}";\n` }] });
+      content.push({
+        type: 'codeBlock',
+        attrs: { language: 'ts' },
+        content: [{ type: 'text', text: `const x = "${sentence(10)}";\n` }],
+      });
       words += 10;
     } else if (kind < 0.97) {
       content.push({

@@ -21,7 +21,9 @@ describe('walkContent', () => {
   });
 
   it('never emits unknown attributes', () => {
-    const r = walkContent(doc({ type: 'paragraph', attrs: { onclick: 'alert(1)', style: 'x' }, content: [t('a')] }));
+    const r = walkContent(
+      doc({ type: 'paragraph', attrs: { onclick: 'alert(1)', style: 'x' }, content: [t('a')] }),
+    );
     expect(r.html).toBe('<p>a</p>');
   });
 
@@ -37,7 +39,9 @@ describe('walkContent', () => {
       doc(
         p(
           t('a', [{ type: 'link', attrs: { href: 'https://site.test/x' } }]),
-          t('b', [{ type: 'link', attrs: { href: 'https://other.test/', rel: 'nofollow evil', target: '_blank' } }]),
+          t('b', [
+            { type: 'link', attrs: { href: 'https://other.test/', rel: 'nofollow evil', target: '_blank' } },
+          ]),
           t('c', [{ type: 'link', attrs: { href: '/local' } }]),
         ),
       ),
@@ -53,18 +57,31 @@ describe('walkContent', () => {
 
   it('builds unique heading ids, demotes H1 and renders a nested TOC', () => {
     const r = walkContent(doc({ type: 'toc' }, h(1, 'Intro'), h(3, 'Detail'), h(2, 'Intro'), h(2, 'End')));
-    expect(r.headings.map((x) => `${x.level}:${x.id}`)).toEqual(['2:intro', '3:detail', '2:intro-2', '2:end']);
-    expect(r.html.startsWith(
-      '<nav class="mp-toc" aria-label="Table of contents"><ol><li><a href="#intro">Intro</a><ol><li><a href="#detail">Detail</a></li></ol></li><li><a href="#intro-2">Intro</a></li><li><a href="#end">End</a></li></ol></nav>',
-    )).toBe(true);
+    expect(r.headings.map((x) => `${x.level}:${x.id}`)).toEqual([
+      '2:intro',
+      '3:detail',
+      '2:intro-2',
+      '2:end',
+    ]);
+    expect(
+      r.html.startsWith(
+        '<nav class="mp-toc" aria-label="Table of contents"><ol><li><a href="#intro">Intro</a><ol><li><a href="#detail">Detail</a></li></ol></li><li><a href="#intro-2">Intro</a></li><li><a href="#end">End</a></li></ol></nav>',
+      ),
+    ).toBe(true);
     expect(r.html).toContain('<h2 id="intro">Intro</h2>');
   });
 
   it('collects FAQ pairs, images and videos', () => {
     const r = walkContent(
       doc(
-        { type: 'faq', content: [{ type: 'faqItem', attrs: { question: 'Why?' }, content: [p(t('Because.'))] }] },
-        { type: 'image', attrs: { src: 'https://media.test/a.webp', alt: 'A "cat"', width: 800, height: 600 } },
+        {
+          type: 'faq',
+          content: [{ type: 'faqItem', attrs: { question: 'Why?' }, content: [p(t('Because.'))] }],
+        },
+        {
+          type: 'image',
+          attrs: { src: 'https://media.test/a.webp', alt: 'A "cat"', width: 800, height: 600 },
+        },
         { type: 'embed', attrs: { provider: 'youtube', id: 'dQw4w9WgXcQ', title: 'Demo' } },
       ),
       { eagerImages: 1 },

@@ -2,9 +2,10 @@
  * The CPU-bound part of the post save/publish path, kept pure (no I/O) so it can be benchmarked
  * outside workerd (where timers don't advance during pure CPU work) and reused by the Worker.
  */
+
+import { type WalkOptions, type WalkResult, walkContent } from '../blocks/walker';
 import { PostSave } from '../schemas';
 import { slugify } from '../util/html';
-import { type WalkOptions, type WalkResult, walkContent } from '../blocks/walker';
 
 export interface PreparedSave {
   input: PostSave;
