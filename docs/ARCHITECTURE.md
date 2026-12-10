@@ -485,7 +485,7 @@ CREATE INDEX post_terms_post    ON post_terms(site_id, post_id, term_id);
 
 CREATE TABLE media (
   id INTEGER PRIMARY KEY, site_id INTEGER NOT NULL,
-  storage_key TEXT NOT NULL,                           -- 's/<site>/2026/12/<id>-<hash>/' in MEDIA bucket
+  storage_key TEXT NOT NULL,                           -- key of the original: 's/<site>/2026/12/<rand>/<name>.<ext>'
   filename TEXT NOT NULL, mime TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('image','video','audio','file')),
   width INTEGER, height INTEGER, bytes INTEGER NOT NULL,
@@ -647,7 +647,7 @@ Notes:
 ### 4.4 R2 layout
 
 - `STORE` (private): `sites/<id>/html/<path>/index.html`, `sites/<id>/sitemaps/*.xml`, `sites/<id>/feeds/*`, `sites/<id>/redirects.json`, `sites/<id>/llms.txt`, `backups/<date>/<site>/<table>-<n>.ndjson`
-- `MEDIA` (public via `MEDIA_HOST`): `s/<site>/<yyyy>/<mm>/<id>-<hash>/<w>.avif|.webp`, `original.<ext>` — content-hashed names, `Cache-Control: public, max-age=31536000, immutable`.
+- `MEDIA` (public via `MEDIA_HOST`): `s/<site>/<yyyy>/<mm>/<rand>/<name>-<w>.avif|.webp` beside `<name>.<ext>` (original); `<rand>` is 64 random bits, `<name>` the slugified filename (image SEO); bytes are sniffed (allow-list, no SVG/HTML) — keys are never rewritten, so `Cache-Control: public, max-age=31536000, immutable`.
 
 ---
 

@@ -43,8 +43,11 @@ export default {
     });
   },
 
-  async scheduled(_controller, _env, _ctx) {
-    // Phase 3: scheduled publishing (*/5) and nightly maintenance (17 3 * * *).
+  async scheduled(controller, env, _ctx) {
+    // Lazy like the admin app: public cold starts never load cron code.
+    const { runCron } = await import('./cron');
+    const out = await runCron(env, controller.cron, Math.floor(controller.scheduledTime / 1000));
+    console.log('cron', controller.cron, JSON.stringify(out));
   },
 
   async queue(batch, _env, _ctx) {

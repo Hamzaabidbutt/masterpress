@@ -1,0 +1,120 @@
+/**
+ * Cron (ARCHITECTURE §1.5). Two triggers:
+ *  - SCHEDULE_CRON (every 5 min): publish due scheduled posts, at most MAX_PUBLISH_PER_TICK per tick.
+ *  - NIGHTLY_CRON: purge old trash, expired sessions/invites/throttle rows.
+ * Cross-site reads go through systemDal (the only code allowed to use the cron-only indexes); every
+ * write is re-scoped to one site with postsDal(siteId).
+ */
+import { auditStatement } from '../auth/audit';
+import { batchWithBump } from '../core/publish-versions';
+import { scopesForPostChange } from '../core/versions';
+import { openDb, shardBinding } from '../db/client';
+import { postsDal } from '../db/dal/posts';
+import { systemDal } from '../db/dal/system';
+import type { Env } from '../env';
+
+export const MAX_PUBLISH_PER_TICK = 10;
+export const TRASH_DAYS = 30;
+const TRASH_PURGE_PER_RUN = 25;
+const SESSION_IDLE_SEC = 7 * 86400;
+
+export async function runCron(env: Env, cron: string, now: number) {
+  if (cron === env.NIGHTLY_CRON) return nightly(env, now);
+  return publishScheduled(env, now);
+}
+
+/** Content shards bound to this Worker: DB plus any DB_n. */
+function shards(env: Env): string[] {
+  return ['DB', ...Object.keys(env).filter((k) => /^DB_\d+$/.test(k))];
+}
+
+function groupBySite<T extends { siteId: number }>(rows: T[]): Map<number, T[]> {
+  const m = new Map<number, T[]>();
+  for (const r of rows) m.set(r.siteId, [...(m.get(r.siteId) ?? []), r]);
+  return m;
+}
+
+export async function publishScheduled(env: Env, now: number) {
+  let budget = MAX_PUBLISH_PER_TICK;
+  let published = 0;
+  for (const shard of shards(env)) {
+    if (budget <= 0) break;
+    const content = shardBinding(env, shard);
+    const due = await systemDal(openDb(content, 'first-primary').db).dueScheduled(now, budget);
+    budget -= due.length;
+    for (const [siteId, rows] of groupBySite(due)) {
+      const p = postsDal(content, siteId);
+      const { results: links } = await content
+        .prepare(
+          'SELECT post_id AS postId, term_id AS termId FROM post_terms WHERE site_id = ? AND post_id IN (SELECT value FROM json_each(?))',
+        )
+        .bind(siteId, JSON.stringify(rows.map((r) => r.id)))
+        .all<{ postId: number; termId: number }>();
+      const scopes = new Set<string>();
+      for (const r of rows) {
+        const terms = links.filter((l) => l.postId === r.id).map((l) => l.termId);
+        for (const s of scopesForPostChange(r.type, [], terms)) scopes.add(s);
+      }
+      const { results } = await batchWithBump(
+        env.DB,
+        content,
+        siteId,
+        rows.flatMap((r) => p.publishDueStatements(r.id, now)),
+        { scopes: [...scopes] },
+        now,
+        shard === 'DB',
+      );
+      // Every 6th result is a post UPDATE; count the ones that actually flipped.
+      const flipped = rows.filter((_, i) => (results[i * 6]?.meta.changes ?? 0) > 0);
+      published += flipped.length;
+      if (flipped.length) {
+        await env.DB.batch(
+          flipped.map((r) =>
+            auditStatement(env.DB, {
+              siteId,
+              action: 'post.published',
+              entityType: r.type,
+              entityId: r.id,
+              meta: { by: 'schedule' },
+            }),
+          ),
+        );
+      }
+      // Phase 3: enqueue render-post + sitemap/feed fan-out for `flipped` (queue-render path).
+    }
+  }
+  return { published };
+}
+
+export async function nightly(env: Env, now: number) {
+  let purged = 0;
+  for (const shard of shards(env)) {
+    const content = shardBinding(env, shard);
+    const old = await systemDal(openDb(content, 'first-primary').db).expiredTrash(
+      now - TRASH_DAYS * 86400,
+      TRASH_PURGE_PER_RUN,
+    );
+    for (const [siteId, rows] of groupBySite(old)) {
+      const p = postsDal(content, siteId);
+      await content.batch(rows.flatMap((r) => p.destroyStatements(r)));
+      purged += rows.length;
+    }
+  }
+  const [sessions, invites, throttle] = await env.DB.batch([
+    env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?1 OR last_seen_at < ?2').bind(
+      now,
+      now - SESSION_IDLE_SEC,
+    ),
+    env.DB.prepare('DELETE FROM invites WHERE expires_at < ?').bind(now - 7 * 86400),
+    // Throttle windows are ≤ 1 h; burned WebAuthn challenges ("chal:") are only needed for their 5-minute life.
+    env.DB.prepare(
+      "DELETE FROM auth_throttle WHERE window_start < ?1 OR (key >= 'chal:' AND key < 'chal;' AND window_start < ?2)",
+    ).bind(now - 86400, now - 600),
+  ]);
+  return {
+    purged,
+    sessions: sessions?.meta.changes ?? 0,
+    invites: invites?.meta.changes ?? 0,
+    throttle: throttle?.meta.changes ?? 0,
+  };
+}

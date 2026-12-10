@@ -198,7 +198,7 @@ export class AdminClient {
     const res = await this.fetcher.fetch(`${this.base}${path}`, {
       method,
       headers: h,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : body instanceof Uint8Array ? body : JSON.stringify(body),
     });
     for (const sc of res.headers.getSetCookie()) {
       const [pair, ...attrs] = sc.split(';');
@@ -209,6 +209,16 @@ export class AdminClient {
     const bm = res.headers.get('x-mp-bookmark');
     if (bm) this.bookmark = bm;
     return res;
+  }
+
+  /** Multipart upload with an explicit Content-Length (the media endpoint requires one). */
+  async upload<T = Record<string, unknown>>(path: string, form: FormData) {
+    const encoded = new Response(form);
+    const body = await encoded.arrayBuffer();
+    return this.json<T>('POST', path, new Uint8Array(body), {
+      'content-type': encoded.headers.get('content-type')!,
+      'content-length': String(body.byteLength),
+    });
   }
 
   async json<T = Record<string, unknown>>(

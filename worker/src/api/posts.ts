@@ -357,7 +357,7 @@ async function savePost(c: Ctx, prepared: PreparedSave, existing: PostRecord | n
   if (touchedTerms.length) stmts.push(p.recountTerms(touchedTerms));
   if (input.seo) stmts.push(p.upsertSeo(ref, input.seo, now));
   stmts.push(...p.fts(ref, isPublic ? { type, title: row.title, body: row.contentText } : null));
-  stmts.push(...p.syncLinks(ref, isPublic ? linkRows(prepared) : [], now));
+  stmts.push(...p.syncLinks(ref, isPublic || status === 'scheduled' ? linkRows(prepared) : [], now));
 
   let redirected = false;
   const oldPath = existing?.path ?? null;

@@ -20,7 +20,7 @@ export function systemDal(db: Db) {
     /** posts_trashed */
     expiredTrash: (before: number, limit = 50) =>
       db
-        .select({ siteId: posts.siteId, id: posts.id })
+        .select({ siteId: posts.siteId, id: posts.id, parentId: posts.parentId })
         .from(posts)
         .where(and(eq(posts.status, 'trash'), lte(posts.trashedAt, before)))
         .orderBy(asc(posts.trashedAt))

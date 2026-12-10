@@ -560,6 +560,50 @@ export function postsDal(d: D1Handle, siteId: number) {
     clearLinks: (id: number) =>
       d.prepare('DELETE FROM links WHERE site_id = ? AND post_id = ?').bind(siteId, id),
 
+    /**
+     * Scheduled → published (cron). Every statement re-checks the post's state inside the batch, so a
+     * post rescheduled or edited between selection and commit is left alone.
+     */
+    publishDueStatements: (id: number, now: number) => {
+      const isPub = `EXISTS (SELECT 1 FROM posts WHERE site_id = ?1 AND id = ?2 AND status = 'published')`;
+      return [
+        d
+          .prepare(
+            `UPDATE posts SET status = 'published', scheduled_for = NULL, updated_at = MAX(updated_at + 1, ?3)
+             WHERE site_id = ?1 AND id = ?2 AND status = 'scheduled' AND scheduled_for <= ?3`,
+          )
+          .bind(siteId, id, now),
+        d
+          .prepare(`UPDATE post_terms SET is_public = 1 WHERE site_id = ?1 AND post_id = ?2 AND ${isPub}`)
+          .bind(siteId, id),
+        d
+          .prepare(
+            `UPDATE terms SET post_count = (SELECT COUNT(*) FROM post_terms pt
+               WHERE pt.site_id = terms.site_id AND pt.term_id = terms.id AND pt.is_public = 1)
+             WHERE site_id = ?1 AND id IN (SELECT term_id FROM post_terms WHERE site_id = ?1 AND post_id = ?2)`,
+          )
+          .bind(siteId, id),
+        d
+          .prepare(
+            `DELETE FROM posts_fts WHERE rowid = (SELECT id FROM posts WHERE site_id = ?1 AND id = ?2)`,
+          )
+          .bind(siteId, id),
+        d
+          .prepare(
+            `INSERT INTO posts_fts (rowid, scope, title, body)
+             SELECT id, 's' || site_id || ' t' || type, title, IFNULL(content_text, '') FROM posts
+             WHERE site_id = ?1 AND id = ?2 AND status = 'published'`,
+          )
+          .bind(siteId, id),
+        d
+          .prepare(
+            `INSERT OR IGNORE INTO indexnow_queue (site_id, url, enqueued_at)
+             SELECT site_id, path, ?3 FROM posts WHERE site_id = ?1 AND id = ?2 AND status = 'published' AND path IS NOT NULL`,
+          )
+          .bind(siteId, id, now),
+      ];
+    },
+
     /** Permanent delete of a trashed post and everything that hangs off it. Children move up a level. */
     destroyStatements: (post: { id: number; parentId: number | null }) => [
       d

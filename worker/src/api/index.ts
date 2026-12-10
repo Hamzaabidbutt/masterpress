@@ -3,6 +3,7 @@ import { HTTPException } from 'hono/http-exception';
 import { ZodError } from 'zod';
 import { authRoutes } from './auth';
 import { type AppEnv, adminHeaders, csrf, dbSession, sessionLoader, siteContext } from './context';
+import { mediaRoutes } from './media';
 import { memberRoutes } from './members';
 import { modelRoutes } from './model';
 import { networkRoutes } from './network';
@@ -23,6 +24,7 @@ siteRoutes.use('*', siteContext);
 siteRoutes.route('/', memberRoutes);
 siteRoutes.route('/', modelRoutes);
 siteRoutes.route('/', postRoutes);
+siteRoutes.route('/', mediaRoutes);
 adminApp.route('/api/v1/site', siteRoutes);
 
 adminApp.notFound((c) => c.json({ error: 'Not found' }, 404));
