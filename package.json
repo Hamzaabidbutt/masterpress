@@ -10,7 +10,7 @@
     "typecheck": "pnpm -r typecheck",
     "lint": "biome check .",
     "format": "biome format --write .",
-    "test": "pnpm -r test",
+    "test": "pnpm -r --filter !@masterpress/tests test",
     "bench": "pnpm --filter @masterpress/shared bench",
     "setup": "tsx scripts/setup.ts",
     "invite": "tsx scripts/invite.ts",

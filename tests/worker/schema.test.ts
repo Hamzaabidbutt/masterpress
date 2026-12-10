@@ -1,0 +1,156 @@
+/**
+ * Schema rules (ARCHITECTURE §3):
+ *  1. Every content table has site_id, and every index / WITHOUT ROWID primary key starts with it,
+ *     except the cron-only indexes in CRON_INDEX_ALLOWLIST.
+ *  2. The Drizzle mirror matches the SQL migrations.
+ *  3. Hot-path queries are index lookups, never table scans.
+ */
+import { env } from 'cloudflare:workers';
+import { getTableColumns, getTableName } from 'drizzle-orm';
+import { SQLiteTable } from 'drizzle-orm/sqlite-core';
+import { describe, expect, it } from 'vitest';
+import { SQL_SITE_BY_HOST, SQL_SITE_BY_ID } from '../../worker/src/core/site';
+import { SQL_VERSIONS } from '../../worker/src/core/version-store';
+import { CRON_INDEX_ALLOWLIST } from '../../worker/src/db/rules';
+import { schema } from '../../worker/src/db/schema';
+
+/** Global control-plane tables (not tenant content). */
+const CONTROL_TABLES = new Set([
+  'sites',
+  'domains',
+  'users',
+  'passkeys',
+  'sessions',
+  'invites',
+  'memberships',
+  'auth_throttle',
+  'audit_log',
+  'usage_daily',
+  'jobs',
+]);
+
+async function tables() {
+  const { results } = await env.DB.prepare(
+    "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name NOT LIKE 'd1_%' AND name NOT LIKE 'posts_fts%'",
+  ).all<{ name: string; sql: string }>();
+  return results;
+}
+
+async function firstIndexColumn(index: string): Promise<string | null> {
+  const { results } = await env.DB.prepare(`PRAGMA index_info("${index}")`).all<{
+    seqno: number;
+    name: string | null;
+  }>();
+  return results.find((r) => r.seqno === 0)?.name ?? null;
+}
+
+describe('site_id-first index rule', () => {
+  it('every content table has site_id', async () => {
+    const content = (await tables()).filter((t) => !CONTROL_TABLES.has(t.name));
+    expect(content.length).toBeGreaterThan(20);
+    for (const t of content) {
+      const { results } = await env.DB.prepare(`PRAGMA table_info("${t.name}")`).all<{
+        name: string;
+        notnull: number;
+      }>();
+      const col = results.find((c) => c.name === 'site_id');
+      expect(col, `${t.name}.site_id`).toBeDefined();
+      expect(col?.notnull, `${t.name}.site_id NOT NULL`).toBe(1);
+    }
+  });
+
+  it('every index (incl. WITHOUT ROWID PKs) starts with site_id unless allowlisted', async () => {
+    const offenders: string[] = [];
+    const allowlistedSeen = new Set<string>();
+    for (const t of await tables()) {
+      if (CONTROL_TABLES.has(t.name)) continue;
+      const { results } = await env.DB.prepare(`PRAGMA index_list("${t.name}")`).all<{
+        name: string;
+        origin: string;
+      }>();
+      for (const idx of results) {
+        if (CRON_INDEX_ALLOWLIST.has(idx.name)) {
+          allowlistedSeen.add(idx.name);
+          continue;
+        }
+        const first = await firstIndexColumn(idx.name);
+        if (first !== 'site_id') offenders.push(`${t.name}.${idx.name} (${idx.origin}) starts with ${first}`);
+      }
+      // WITHOUT ROWID tables: the PK is the table itself; check its declared order.
+      if (/WITHOUT\s+ROWID/i.test(t.sql)) {
+        const pk = /PRIMARY KEY\s*\(([^)]+)\)/i.exec(t.sql)?.[1]?.split(',')[0]?.trim();
+        if (pk !== 'site_id') offenders.push(`${t.name} PRIMARY KEY starts with ${pk}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+    expect([...allowlistedSeen].sort()).toEqual([...CRON_INDEX_ALLOWLIST].sort());
+  });
+});
+
+describe('Drizzle mirror', () => {
+  it('every Drizzle column exists in the migrated DB with matching nullability', async () => {
+    for (const table of Object.values(schema)) {
+      if (!(table instanceof SQLiteTable)) continue;
+      const name = getTableName(table);
+      const { results } = await env.DB.prepare(`PRAGMA table_info("${name}")`).all<{
+        name: string;
+        notnull: number;
+        pk: number;
+      }>();
+      const dbCols = new Map(results.map((c) => [c.name, c]));
+      expect(results.length, `table ${name} exists`).toBeGreaterThan(0);
+      for (const col of Object.values(getTableColumns(table))) {
+        const db = dbCols.get(col.name);
+        expect(db, `${name}.${col.name}`).toBeDefined();
+        if (db && !db.pk) expect(Boolean(db.notnull), `${name}.${col.name} notnull`).toBe(col.notNull);
+      }
+    }
+  });
+});
+
+describe('query plans', () => {
+  const plans: Array<[string, string, unknown[]]> = [
+    ['site by host', SQL_SITE_BY_HOST, ['a.test']],
+    ['site by id', SQL_SITE_BY_ID, [1]],
+    ['versions', SQL_VERSIONS(3), [1, 2, 3]],
+    ['post by path', 'SELECT * FROM posts WHERE site_id = ? AND path = ?', [1, '/x/']],
+    [
+      'latest posts',
+      "SELECT id FROM posts WHERE site_id = ? AND type = 'post' AND status = 'published' ORDER BY published_at DESC LIMIT 10",
+      [1],
+    ],
+    [
+      'term archive',
+      'SELECT post_id FROM post_terms WHERE site_id = ? AND term_id = ? AND is_public = 1 ORDER BY sort_at DESC LIMIT 10',
+      [1, 2],
+    ],
+    ['post terms', 'SELECT term_id FROM post_terms WHERE site_id = ? AND post_id = ?', [1, 2]],
+    [
+      'scheduled (cron)',
+      "SELECT site_id, id FROM posts WHERE status = 'scheduled' AND scheduled_for <= ? ORDER BY scheduled_for LIMIT 50",
+      [1],
+    ],
+  ];
+  async function badPlanSteps(sql: string, params: unknown[]) {
+    const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`)
+      .bind(...params)
+      .all<{ detail: string }>();
+    return results
+      .map((r) => r.detail)
+      .filter(
+        (d) => (/^SCAN /.test(d) && !/USING (COVERING )?INDEX/.test(d)) || /TEMP B-TREE FOR ORDER BY/.test(d),
+      );
+  }
+
+  it('detector flags an unindexed query (self-check)', async () => {
+    expect(await badPlanSteps('SELECT id FROM posts WHERE title = ? ORDER BY word_count', ['x'])).not.toEqual(
+      [],
+    );
+  });
+
+  for (const [label, sql, params] of plans) {
+    it(`${label} uses an index`, async () => {
+      expect(await badPlanSteps(sql, params)).toEqual([]);
+    });
+  }
+});

@@ -1,0 +1,51 @@
+/**
+ * masterPress Worker entry. Phase 1: host routing, site resolution, version revalidation.
+ * Public rendering (cache → R2 → D1) lands in Phase 2; admin API routes are mounted from ./api.
+ */
+
+import { adminApp } from './api';
+import { envLookup, normalizeHost, resolveHost } from './core/site';
+import { d1VersionLoader, versionStore } from './core/version-store';
+import type { Env, FanoutMessage } from './env';
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const host = normalizeHost(url.host);
+    if (host && host === normalizeHost(env.ADMIN_HOST)) return adminApp.fetch(request, env, ctx);
+
+    const site = await resolveHost(envLookup(env), url.host);
+    if (!site) return new Response('Unknown site', { status: 404, headers: { 'cache-control': 'no-store' } });
+
+    if (site.primaryHost && host !== site.primaryHost) {
+      url.host = site.primaryHost;
+      url.protocol = 'https:';
+      return Response.redirect(url.toString(), 301);
+    }
+
+    const versions = await versionStore.get(
+      site.id,
+      d1VersionLoader(env.DB.withSession('first-unconstrained')),
+      (p) => ctx.waitUntil(p),
+    );
+    if (!versions) return new Response('Unknown site', { status: 404 });
+
+    if (site.status === 'maintenance') {
+      return new Response('Down for maintenance', { status: 503, headers: { 'retry-after': '600' } });
+    }
+
+    // Phase 2 replaces this with the cache → R2 → render pipeline.
+    return new Response(`masterPress · ${site.name}`, {
+      headers: { 'content-type': 'text/plain; charset=utf-8', 'x-mp-cv': String(versions.cv) },
+    });
+  },
+
+  async scheduled(_controller, _env, _ctx) {
+    // Phase 3: scheduled publishing (*/5) and nightly maintenance (17 3 * * *).
+  },
+
+  async queue(batch, _env, _ctx) {
+    // Phase 2: render-post / sitemap / feed fan-out.
+    batch.ackAll();
+  },
+} satisfies ExportedHandler<Env, FanoutMessage>;

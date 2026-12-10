@@ -12,7 +12,7 @@ Date: 2026-12-10. Target: Cloudflare Workers **Free** plan, Wrangler v4, `compat
 | Worker requests | 100,000 / day (account-wide) | **Every HTML page view costs 1 request.** Static assets are free *only if the Worker is not invoked* → admin SPA, theme CSS, fonts served by Static Assets. Media served from an **R2 custom domain** (not through the Worker). |
 | CPU | 10 ms / request **and** 10 ms / cron invocation | No rendering of many pages in one invocation. Fan-out work is split into small units (Queue messages / cron ticks). No PBKDF2 at OWASP iteration counts. |
 | Subrequests | 50 external + 1,000 to CF services / invocation | Broken-link checker ≤ 40 URLs per tick. D1 calls are batched. |
-| Cron Triggers | **5 per account** | We use 2 (every-minute dispatcher + nightly). |
+| Cron Triggers | **5 per account** | We use 2 (5-minute dispatcher + nightly). |
 | D1 | 10 DBs, **500 MB per DB**, 5 GB total, 5M rows read/day, 100k rows written/day; queries **fail** when exceeded (enforced since 2026-09-01) | Indexes on every query path; write-amplification avoided (no per-view writes); data layer supports **sharding sites across multiple D1 DBs** to escape the 500 MB cap. |
 | KV | 100k reads/day, **1,000 writes/day**, eventually consistent (~60 s) | KV holds only host→site and static site config (written on domain/settings changes, a few per day). **Content versions are NOT in KV**: they're read from D1 (see §1.3), so publishing and importing never consume KV writes. |
 | WAF (per zone) | 5 custom rules, 1 rate-limiting rule (IP, 10 s period, 10 s block) | Scanner paths blocked and `/search`, `/_mp/comment`, auth endpoints rate-limited **before** the Worker runs (blocked requests don't count). See §6.13. |
@@ -127,12 +127,12 @@ KV now holds only static data (`host:<hostname>` and `site:<id>` config: theme, 
 2. **Fast path** (doc under threshold): render the page → R2 put with metadata `{etag, gen, deps, cv}`.
    **Fallback path** (large doc, or the CPU-budget guard trips): skip rendering and enqueue `render:post:<id>`. Until the consumer writes R2, the cache/R2 copy is stale and visitors get the previous version (or a D1 render on a cold miss). The editor shows "Published, live within a few seconds".
 3. Enqueue fan-out: affected sitemap chunk(s) + index, RSS/Atom/JSON feeds (site + affected terms), `llms.txt`, IndexNow batch. Each queue message is one small unit of work.
-4. Scheduled posts: the every-minute cron picks up `status='scheduled' AND scheduled_for <= now` (partial index), max 10 per tick, through the same publisher (always using the queue-render path).
+4. Scheduled posts: the 5-minute cron picks up `status='scheduled' AND scheduled_for <= now` (partial index), max 10 per tick, through the same publisher (always using the queue-render path).
 
 **Importer and bulk operations never bump per item.** Import batches write rows with a `bulk` flag: no per-post render, no IndexNow, no fan-out, and no version bump per batch. When the import finishes, a single finalize step bumps `cv`, all `lv` scopes and `gen` once, enqueues a full sitemap/feed rebuild, and sends one IndexNow batch. The same applies to bulk edit, bulk trash and term merges.
 
 ### 1.5 Cron (2 of the 5 allowed triggers)
-- `* * * * *` dispatcher (1,440 invocations/day ≈ 1.4% of the request budget, configurable to `*/5`). Each tick runs **one** task by priority: scheduled publish → render_queue fallback drain → IndexNow batch → backup continuation → broken-link batch (≤ 40 URLs) → cleanup. Cursor state lives in `jobs`.
+- `*/5 * * * *` dispatcher (288 invocations/day ≈ 0.3% of the request budget; scheduled posts go live up to 5 min late). Each tick runs **one** task by priority: scheduled publish → render_queue fallback drain → IndexNow batch → backup continuation → broken-link batch (≤ 40 URLs) → cleanup. Cursor state lives in `jobs`.
 - `17 3 * * *` nightly: start backup job, purge trash > 30 days, expire sessions/invites, prune 404 log, snapshot usage.
 
 ---
@@ -141,7 +141,7 @@ KV now holds only static data (`host:<hostname>` and `site:<id>` config: theme, 
 
 | Area | Choice | Why |
 |---|---|---|
-| Router | Hono 4 | Tiny, fast, first-class Workers + JSX. |
+| Router | Hono 5 | Tiny, fast, first-class Workers + JSX. |
 | Public templates | `hono/jsx` SSR, rendered at publish time | Zero client JS. |
 | ORM | Drizzle (D1 driver) + `drizzle-kit` generating SQL into `/migrations`, applied with `wrangler d1 migrations apply` | FTS5 tables/triggers hand-written in SQL migrations. |
 | Read replicas | D1 Sessions API: public = `first-unconstrained`; admin = bookmark cookie (read-your-writes) | |
@@ -761,15 +761,17 @@ Customizer output is a ~1–2 KB block of CSS variables inlined with critical CS
 
 ---
 
-## 8. Open questions (need your answers before Phase 1)
+## 8. Decisions and open questions
 
-See the summary in the chat; they are repeated here for the record:
-1. Domains: which domain(s) on your Cloudflare account should be the admin host and the media host?
-2. ~~Propagation~~ resolved in rev 2: ≤ ~30 s via D1 versions, no KV.
-3. Passkeys-only login (no passwords) — OK?
-4. Multilingual model: languages inside one site with `/xx/` path prefixes, or one site per language linked by translation groups?
-5. OK to use an optional Cloudflare API token (Account Analytics: Read; Workers Routes: Edit for domain automation; Zone WAF: Edit for §6.13)?
-6. Every-minute cron (1,440 requests/day) or every 5 minutes (288/day, scheduled posts up to 5 min late)?
+Decided (2026-12-10):
+- **Auth:** passkeys only (no passwords). Recovery = superadmin-issued invite link (`pnpm invite`).
+- **Multilingual:** languages live inside one site under `/xx/` path prefixes (default locale unprefixed); posts in different languages are linked by `translation_group` for hreflang.
+- **Cron:** every 5 minutes (`*/5 * * * *`) + nightly (`17 3 * * *`).
+- **Propagation:** ≤ ~30 s via D1 versions, no KV (rev 2).
+
+Still open (not blocking; config only):
+1. Domains: which hostnames are the admin host and the media host? (`ADMIN_HOST` / `MEDIA_HOST` vars in `wrangler.jsonc`.)
+2. Optional Cloudflare API token (Account Analytics: Read; Workers Routes: Edit; Zone WAF: Edit). Everything works without it; the usage page, domain automation and `pnpm waf` need it.
 
 ---
 
@@ -782,3 +784,4 @@ See the summary in the chat; they are repeated here for the record:
   5. Content versions moved from KV to D1 with background revalidation (KV guard removed); importer and bulk operations bump versions once.
   6. Publish CPU strategy (single-pass walker, no minify pass), benchmark gate moved to Phase 1, queue-render fallback.
   7. Theme changed to the Atlas builder theme (header/footer/sidebar/hooks builder + customizer) with Blog and Business presets.
+- **rev 3 (2026-12-10)** — approved: passkeys only, `/xx/` path-prefix multilingual, 5-minute cron.

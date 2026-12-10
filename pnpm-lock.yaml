@@ -31,6 +31,21 @@ importers:
         specifier: ^4.1.0
         version: 4.1.12(@types/node@26.6.12)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(tsx@4.23.15))
 
+  tests:
+    devDependencies:
+      '@cloudflare/vitest-plugin':
+        specifier: ^1.11.2
+        version: 1.11.2(@types/node@26.6.12)(vitest@4.1.12(@types/node@26.6.12)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(tsx@4.23.15)))
+      '@cloudflare/workers-types':
+        specifier: ^5.20261208.1
+        version: 5.20261208.1
+      drizzle-orm:
+        specifier: ^0.45.4
+        version: 0.45.4(@cloudflare/workers-types@5.20261208.1)
+      vitest:
+        specifier: ^4.1.0
+        version: 4.1.12(@types/node@26.6.12)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(tsx@4.23.15))
+
   worker:
     dependencies:
       '@masterpress/shared':

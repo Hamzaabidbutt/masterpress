@@ -3,6 +3,7 @@ packages:
   - admin
   - packages/*
   - themes/*
+  - tests
 onlyBuiltDependencies:
   - esbuild
   - workerd

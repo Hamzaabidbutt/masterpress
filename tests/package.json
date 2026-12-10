@@ -1,0 +1,12 @@
+{
+  "name": "@masterpress/tests",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.11.2",
+    "@cloudflare/workers-types": "^5.20261208.1",
+    "drizzle-orm": "^0.45.4",
+    "vitest": "^4.1.0"
+  }
+}
