@@ -3,7 +3,6 @@
  * Public rendering (cache → R2 → D1) lands in Phase 2; admin API routes are mounted from ./api.
  */
 
-import { adminApp } from './api';
 import { envLookup, normalizeHost, resolveHost } from './core/site';
 import { d1VersionLoader, versionStore } from './core/version-store';
 import type { Env, FanoutMessage } from './env';
@@ -12,7 +11,11 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const host = normalizeHost(url.host);
-    if (host && host === normalizeHost(env.ADMIN_HOST)) return adminApp.fetch(request, env, ctx);
+    if (host && host === normalizeHost(env.ADMIN_HOST)) {
+      // Lazy: public cold starts never evaluate WebAuthn/Zod/Drizzle (ARCHITECTURE §7 startup budget).
+      const { adminApp } = await import('./api');
+      return adminApp.fetch(request, env, ctx);
+    }
 
     const site = await resolveHost(envLookup(env), url.host);
     if (!site) return new Response('Unknown site', { status: 404, headers: { 'cache-control': 'no-store' } });
