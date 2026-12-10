@@ -197,7 +197,7 @@ modelRoutes.post('/field-groups', requireCap('settings.manage'), async (c) => {
   const g = await readJson(c, FieldGroupInput, 256 * 1024);
   await checkGroupTypes(c, g);
   const { results } = await commit(c, [model(c).insertFieldGroup(g)], null);
-  const id = (results[0]?.results[0] as { id: number }).id;
+  const id = (results[0]!.results[0] as { id: number }).id;
   await audit(c, {
     siteId: c.get('site').id,
     action: 'fields.create',
