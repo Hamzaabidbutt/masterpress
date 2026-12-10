@@ -3,6 +3,8 @@ import { HTTPException } from 'hono/http-exception';
 import { ZodError } from 'zod';
 import { authRoutes } from './auth';
 import { type AppEnv, adminHeaders, csrf, dbSession, sessionLoader } from './context';
+import { siteRoutes } from './members';
+import { networkRoutes } from './network';
 
 export type { AppEnv } from './context';
 
@@ -13,6 +15,8 @@ adminApp.use('/api/*', dbSession, csrf, sessionLoader);
 
 adminApp.get('/api/v1/health', (c) => c.json({ ok: true }));
 adminApp.route('/api/v1/auth', authRoutes);
+adminApp.route('/api/v1/network', networkRoutes);
+adminApp.route('/api/v1/site', siteRoutes);
 
 adminApp.notFound((c) => c.json({ error: 'Not found' }, 404));
 adminApp.onError((err, c) => {
@@ -29,6 +33,7 @@ adminApp.onError((err, c) => {
       400,
     );
   }
+  if (/UNIQUE constraint failed/.test(err.message)) return c.json({ error: 'Already exists' }, 409);
   console.error('admin api error', err);
   return c.json({ error: 'Internal error' }, 500);
 });
