@@ -14,7 +14,8 @@ Date: 2026-12-10. Target: Cloudflare Workers **Free** plan, Wrangler v4, `compat
 | Subrequests | 50 external + 1,000 to CF services / invocation | Broken-link checker ≤ 40 URLs per tick. D1 calls are batched. |
 | Cron Triggers | **5 per account** | We use 2 (every-minute dispatcher + nightly). |
 | D1 | 10 DBs, **500 MB per DB**, 5 GB total, 5M rows read/day, 100k rows written/day; queries **fail** when exceeded (enforced since 2026-09-01) | Indexes on every query path; write-amplification avoided (no per-view writes); data layer supports **sharding sites across multiple D1 DBs** to escape the 500 MB cap. |
-| KV | 100k reads/day, **1,000 writes/day**, eventually consistent (~60 s) | KV holds only host→site and site config/version. 1 KV write per publish. A daily KV-write guard falls back to D1-only mode near the cap. |
+| KV | 100k reads/day, **1,000 writes/day**, eventually consistent (~60 s) | KV holds only host→site and static site config (written on domain/settings changes, a few per day). **Content versions are NOT in KV**: they're read from D1 (see §1.3), so publishing and importing never consume KV writes. |
+| WAF (per zone) | 5 custom rules, 1 rate-limiting rule (IP, 10 s period, 10 s block) | Scanner paths blocked and `/search`, `/_mp/comment`, auth endpoints rate-limited **before** the Worker runs (blocked requests don't count). See §6.13. |
 | R2 | 10 GB, 1M Class A / mo, 10M Class B / mo | Pre-rendered HTML + sitemaps + feeds in a **private** bucket; media in a **public** bucket behind a custom domain. |
 | Queues | **Now on Free** (since Feb 2026): 10k ops/day (~3.3k messages) | Used for publish fan-out (sitemaps, feeds, IndexNow). D1-table fallback if the budget is exhausted. |
 | Cache API | Works on **custom domains only** (not `*.workers.dev`), per-datacenter, not replicated | Edge HTML cache is only active on custom domains. On workers.dev everything still works, just served from R2. |
@@ -54,19 +55,25 @@ Date: 2026-12-10. Target: Cloudflare Workers **Free** plan, Wrangler v4, `compat
 ### 1.2 Public request pipeline (GET/HEAD)
 
 ```
+-1. WAF custom rules / rate-limit rule (zone level) → scanners & floods blocked, Worker not invoked.
 0. Static asset match? → served free, Worker not invoked.
 1. Resolve site by Host
-     isolate Map (TTL 30 s) → KV "host:<hostname>" + "site:<id>" → D1 fallback (never writes KV on a page view)
+     isolate Map → KV "host:<hostname>" + "site:<id>" (static config) → D1 fallback (never writes KV on a page view)
+     versions {cv, lv{…}, gen}: isolate copy, revalidated from D1 in the background at most every 30 s (§1.3)
 2. Normalize URL: trailing-slash policy (per site, default "always"), lowercase host, strip utm_* / fbclid / gclid
    from the cache key, 301 to primary domain if request came via an alias domain.
 3. Redirects: in-isolate compiled map (exact Map + ordered regex list), loaded from R2
    "sites/<id>/redirects.json" when site.config_version changes. Zero D1.
 4. Edge cache: caches.default.match(key = normalized URL)
-     HIT + header x-mp-cv == site.content_version → serve (304 if If-None-Match matches ETag).   ◄ no D1, no R2
-     HIT but stale version → serve stale NOW, ctx.waitUntil(refresh)                              ◄ stale-while-revalidate
-5. MISS → R2 STORE "sites/<id>/html/<path>/index.html" (custom metadata: etag, gen, lv)
-     fresh → serve + waitUntil(cache.put)
-     stale (gen/lv older than site's) → serve stale + waitUntil(re-render → R2 put → cache.put)
+     HIT and entry.cv >= isolate.cv → serve (304 if If-None-Match matches ETag).                  ◄ no D1, no R2
+       (>= not ==: the isolate's copy of cv can lag behind a page rendered elsewhere; a NEWER page is never "stale")
+     HIT and entry.cv <  isolate.cv → serve stale NOW, ctx.waitUntil(refresh)                     ◄ stale-while-revalidate
+       refresh is de-duplicated per isolate (in-flight Set + 10 s cooldown per key), so it can never loop
+5. MISS → R2 STORE "sites/<id>/html/<path>/index.html" (custom metadata: etag, gen, deps, cv)
+     fresh (gen and every recorded dependency version >= site's) → serve + waitUntil(cache.put)
+     stale → serve stale + waitUntil(re-render → R2 put → cache.put)
+   Every stored copy is stamped with the versions *read from D1 at render time*, never with the isolate's
+   possibly-older copy, so stamps only move forward.
 6. R2 MISS → render from D1 (Sessions API, "first-unconstrained" → nearest read replica)
      → serve + waitUntil(R2 put + cache.put)
      404 → theme 404 page, cached 60 s, throttled 404 log write (see §6.4)
@@ -74,23 +81,55 @@ Date: 2026-12-10. Target: Cloudflare Workers **Free** plan, Wrangler v4, `compat
 
 **Deviation from the brief, for your approval:** the brief says cache key = URL + content version. I propose key = URL only, with the version stored in a response header (`x-mp-cv`) and compared on read. Same instant invalidation, but it enables true stale-while-revalidate: after a publish, the first visitor per datacenter gets the previous copy instantly while the new one is fetched in the background, and nobody ever waits on a render except for a never-rendered URL. (With version-in-key, every page in every datacenter becomes a cold miss after each publish.)
 
-### 1.3 Versions / invalidation (3 counters per site)
+### 1.3 Versions, dependency tracking, invalidation
+
+**Counters (per site, in the `sites` row in D1, all monotonic):**
 | Counter | Bumped when | Effect |
 |---|---|---|
-| `content_version` | any publish/unpublish/update/comment approval/settings change | Edge cache entries become stale (SWR refresh). **1 KV write.** |
-| `listing_version` (`lv`) | a change that affects archives/home/feeds | R2 copies of listing pages become stale (re-rendered lazily). Single post pages are overwritten explicitly at publish. |
-| `render_generation` (`gen`) | theme switch, theme settings, menus, widgets, site identity | *All* R2 copies stale (lazy re-render on next hit; no mass delete). |
+| `content_version` (`cv`) | any change that can alter any public output | Edge-cache entries with `cv < site.cv` are served stale once and refreshed in the background. |
+| `listing_versions` (`lv`, small JSON map) | publish / unpublish / re-date / re-term a post. Bumps `lv._all`, `lv.type:<type>` and `lv.term:<id>` for each term the post had before or after the change | Pages that *used* those listings are stale. |
+| `render_generation` (`gen`) | theme switch, theme/customizer settings, header/footer/sidebar layouts, menus, site identity | *All* R2 copies are stale; they're re-rendered lazily on the next hit, with no mass delete. |
 
-`lv` and `gen` live in the same KV site-config object as `content_version`, so any bump is still one KV write.
+**Dependency tracking (fix for single pages showing out-of-date "Recent posts", related posts, prev/next):**
+Dependencies are recorded automatically by the data loaders, not by hand in templates. Every loader that reads a listing calls `deps.add(scope)`:
+- the "Recent posts" widget/block, home page, feeds, and post-type archive → `type:<type>` (or `_all` for mixed lists)
+- related posts by term, and term archives → `term:<id>`
+- prev/next links → `type:<type>` (the neighbours of a post can change whenever any post of that type is published or re-dated)
+- a single post with no dynamic parts → no listing deps (only `gen` + its own explicit overwrite at publish)
 
-**Propagation reality:** KV is eventually consistent (up to ~60 s), plus the 30 s isolate TTL. So "live everywhere" is **≤ ~60–90 s worst case, usually a few seconds** in the datacenter you publish from. The admin host reads the version from D1, so previews and the editor are always current. If you need strict seconds-level global propagation, the alternative costs a D1 read per isolate every few seconds (which breaks "no D1 on cache hit"). I recommend accepting ~60 s.
+At render, the set of `{scope: version}` actually used is stored in the R2 object's metadata (`deps`). A stored page is fresh only if `gen` matches **and** each recorded dependency version is `>=` the site's current one. So adding a "Recent posts" widget to the sidebar automatically makes every page that shows the sidebar depend on `type:post`, with nothing to configure. Publishing a `product` doesn't touch blog posts that only show `type:post` widgets. To bound metadata size, when a page uses more than 8 term scopes they are collapsed to `type:<type>`.
 
-### 1.4 Publish flow (one admin request, < 10 ms CPU)
-1. Zod-validate → one `db.batch([...])`: update post, insert revision, update `post_terms` denormalized sort keys, `seo_meta`, FTS row, extracted links, auto-redirect if slug changed, IndexNow queue row, audit log.
-2. Render the post page (hono/jsx → minified HTML, ~1–3 ms CPU) → R2 put with metadata `{etag, gen, lv}`.
-3. Bump versions (D1 + 1 KV write; skipped KV if the daily KV-write guard trips — see §6.5).
-4. Enqueue a fan-out message: regenerate affected sitemap chunk(s) + sitemap index, RSS/Atom/JSON feeds (site + affected categories), `llms.txt`, IndexNow ping. Each consumer invocation does one small unit of work.
-5. Scheduled posts: the every-minute cron picks up `status='scheduled' AND scheduled_for <= now` (partial index), max 10 per tick, and runs the same publisher.
+**Where versions are read (fix for the KV-guard gap):** versions come from **D1, not KV**.
+- Each isolate keeps `{cv, lv, gen}` per site it has served. When the copy is older than 30 s, the next request **serves from the current copy immediately** and revalidates it in `ctx.waitUntil` with one indexed read: `SELECT id, content_version, listing_versions, render_generation, config_version FROM sites WHERE id IN (…)`, covering all sites the isolate has seen (read replica via Sessions API).
+- The only request that waits on D1 is the first one in a fresh isolate, which must resolve the site anyway.
+- Cost: at most 1 row read per site per isolate per 30 s, and never more than 1 per Worker request. That's ≤ 100k rows/day = **≤ 2% of the 5M D1 read budget** in the worst case.
+- **Propagation: ≤ ~30 s globally** (plus read-replica lag, usually under a second). This is better than KV's ~60 s, and publishes cost **zero KV writes**.
+- Deviation from the acceptance criterion: a cache hit never *waits* on D1, but an isolate does a background version check at most once every 30 s. I believe this matches the intent of "no D1 query on a cache hit"; the test asserts that the hit path makes no awaited D1 call.
+
+KV now holds only static data (`host:<hostname>` and `site:<id>` config: theme, locale, shard, primary host). It's written only when domains or site settings change, so the KV write budget can't be exhausted by publishing or importing, and the "KV guard" fallback is removed.
+
+### 1.4 Publish flow, and staying under 10 ms CPU
+
+**CPU strategy.** A 5,000-word post is about 30–60 KB of Tiptap JSON, so the save path is designed to touch it as little as possible:
+- **Single pass over the document.** One hand-written walker validates the node/mark/attribute allow-list *and* emits the sanitized HTML, plain text, word count, heading outline (TOC), and link list together. Zod validates only the envelope (title, slug, status, SEO fields, term ids), never the deep content tree.
+- **No separate minify pass.** The JSX/block renderer emits no insignificant whitespace by construction.
+- `content_html` is cached on the post row, so rendering the full page reuses it and only wraps the layout around it. Header and footer fragments are pre-rendered (§6.14).
+- Heavy derived work (SEO analysis, readability, keyword density) runs in the browser and is only *stored* by the server.
+
+**Phase 1 benchmark gate (moved forward from Phase 3).** `tests/perf/publish-cpu.bench.ts` runs the real save + render code on fixtures of 500, 2,000, 5,000 and 15,000 words with tables, lists, images, embeds and FAQ blocks.
+- Inside workerd, timers don't advance during pure CPU work, so the bench runs the same modules under Node/V8 for numbers.
+- Real CPU time is then verified on a deployed preview Worker via Workers Observability `cpuTime`.
+- Budget: **p99 ≤ 5 ms** for the synchronous path at 5,000 words, leaving headroom under the 10 ms limit.
+- If the budget is missed, the queue-render fallback below becomes the default for documents above the measured threshold.
+
+**Flow (one admin request):**
+1. Envelope validation + single-pass content walk → one `db.batch([...])`: update post (incl. `content_html`, `content_text`), insert revision, `post_terms` sort keys, `seo_meta`, FTS row, links, auto-redirect if the slug changed, `indexnow_queue`, audit log, **version bumps** (`cv`, affected `lv` scopes). That's one D1 round trip and 0 KV writes.
+2. **Fast path** (doc under threshold): render the page → R2 put with metadata `{etag, gen, deps, cv}`.
+   **Fallback path** (large doc, or the CPU-budget guard trips): skip rendering and enqueue `render:post:<id>`. Until the consumer writes R2, the cache/R2 copy is stale and visitors get the previous version (or a D1 render on a cold miss). The editor shows "Published, live within a few seconds".
+3. Enqueue fan-out: affected sitemap chunk(s) + index, RSS/Atom/JSON feeds (site + affected terms), `llms.txt`, IndexNow batch. Each queue message is one small unit of work.
+4. Scheduled posts: the every-minute cron picks up `status='scheduled' AND scheduled_for <= now` (partial index), max 10 per tick, through the same publisher (always using the queue-render path).
+
+**Importer and bulk operations never bump per item.** Import batches write rows with a `bulk` flag: no per-post render, no IndexNow, no fan-out, and no version bump per batch. When the import finishes, a single finalize step bumps `cv`, all `lv` scopes and `gen` once, enqueues a full sitemap/feed rebuild, and sends one IndexNow batch. The same applies to bulk edit, bulk trash and term merges.
 
 ### 1.5 Cron (2 of the 5 allowed triggers)
 - `* * * * *` dispatcher (1,440 invocations/day ≈ 1.4% of the request budget, configurable to `*/5`). Each tick runs **one** task by priority: scheduled publish → render_queue fallback drain → IndexNow batch → backup continuation → broken-link batch (≤ 40 URLs) → cleanup. Cursor state lives in `jobs`.
@@ -112,7 +151,7 @@ Date: 2026-12-10. Target: Cloudflare Workers **Free** plan, Wrangler v4, `compat
 | Auth | **Passkeys only** (`@simplewebauthn/server`), challenge in a signed short-lived cookie (no D1 write), sessions in D1 | PBKDF2 at OWASP's 600k iterations can't fit 10 ms CPU. Bootstrap/recovery via one-time invite links printed by a CLI script. Optional Cloudflare Access JWT check in front of admin. |
 | Usage page | Cloudflare **GraphQL Analytics API** (Workers invocations, D1 rows read/written, KV ops, R2 ops), plus internal counters for KV writes / AI / IndexNow | Exact numbers with zero per-view writes. Needs a read-only API token (optional; without it the page shows internal estimates only). |
 | Custom domains | Workers Custom Domains API from the superadmin UI if `CF_API_TOKEN` (Workers Routes:Edit + Zone:Read) is set; otherwise step-by-step instructions | |
-| Themes | Compiled into the Worker bundle (`/themes/*`), each with a manifest + settings schema (JSON Schema → auto form in admin) | Uploading theme *code* at runtime would need Dynamic Workers (paid). Theme settings/colors/fonts are runtime-editable. |
+| Themes | **One builder theme ("Atlas") with a Kadence-style header/footer builder, sidebar manager and customizer**, shipped with two starter presets (Blog, Business). Compiled into the Worker; layouts and settings are data, editable at runtime (§6.14) | Uploading theme *code* at runtime would need Dynamic Workers (paid). Our own implementation of the same *kind* of features; no code, assets or branding taken from Kadence. |
 | Lint/format | Biome | Fast, single tool. |
 | Tests | Vitest + `@cloudflare/vitest-pool-workers` (real D1/KV/R2/Queues in Miniflare) for the Worker; Vitest + Testing Library for admin; Playwright + Lighthouse CI for themes | |
 
@@ -145,7 +184,7 @@ masterpress/
 │  │  │  ├─ client.ts           # D1 Sessions API wrapper, shard selection
 │  │  │  └─ dal/                # SITE-SCOPED repositories (the only DB access allowed outside db/)
 │  │  ├─ auth/                  # webauthn, sessions, csrf, rbac (capabilities), throttle, access-jwt
-│  │  ├─ api/                   # /api/v1/* routes: sites, users, posts, terms, media, menus, widgets,
+│  │  ├─ api/                   # /api/v1/* routes: sites, users, posts, terms, media, menus, theme-parts,
 │  │  │                         #   settings, seo, redirects, 404s, comments, import, usage, ai, backups
 │  │  ├─ public/                # pipeline (cache→R2→render), routes (single, archive, search, feeds,
 │  │  │                         #   sitemaps, robots, llms, comments POST), redirects, 404 logging
@@ -161,7 +200,8 @@ masterpress/
 ├─ admin/                       # React SPA → built into worker/dist-assets/admin
 │  ├─ index.html, vite.config.ts
 │  └─ src/
-│     ├─ routes/                # dashboard, posts, pages, cpt/:type, media, taxonomies, menus, widgets,
+│     ├─ routes/                # dashboard, posts, pages, cpt/:type, media, taxonomies, menus,
+│     │                         #   appearance/{customizer, header, footer, sidebars, hooks},
 │     │                         #   comments, seo/*, redirects, 404s, settings/*, sites (superadmin),
 │     │                         #   users, import, usage, audit
 │     ├─ components/ui/         # shadcn/ui
@@ -179,10 +219,16 @@ masterpress/
 │     ├─ jsonld/                # schema.org type builders + validators
 │     └─ util/                  # slugify, paths, permalinks, dates/tz
 │
-├─ themes/
-│  ├─ shared/                   # Layout primitives: Head, Picture (srcset/avif/webp), Breadcrumbs, TOC, Pagination
-│  ├─ blog/                     # manifest.ts, settings.schema.json, templates/*.tsx, styles.css
-│  └─ business/
+├─ themes/                     # ISOMORPHIC: no Worker APIs, so the admin can render live previews in the browser
+│  ├─ shared/                   # primitives: Head, Picture (srcset/avif/webp), Breadcrumbs, TOC, Pagination
+│  └─ atlas/
+│     ├─ manifest.ts            # areas, element registry, template list, customizer schema
+│     ├─ builder/               # header/footer row→zone→element renderer, mobile drawer (popover API, no JS)
+│     ├─ elements/              # logo, nav, search, button, html, social, divider, widget-area, copyright, …
+│     ├─ templates/             # single, page, archive, search, author, 404, home
+│     ├─ customizer/            # settings schema + CSS-variable generator
+│     ├─ presets/               # blog.json, business.json (layouts + customizer + demo menus/widgets)
+│     └─ styles/                # base.css (hashed, shared), critical.css (inlined)
 │
 ├─ migrations/                  # 0001_control.sql, 0002_content.sql, 0003_fts.sql, …
 ├─ tests/
@@ -203,7 +249,7 @@ masterpress/
 
 ## 4. Database schema
 
-Conventions: `INTEGER` ids (rowid), timestamps are Unix seconds (`INTEGER`), JSON stored as `TEXT` with `CHECK(json_valid(...))`. Every content table has `site_id` and **every index starts with `site_id`** (except 3 deliberate cross-site system indexes used only by cron, marked ⚙).
+Conventions: `INTEGER` ids (rowid), timestamps are Unix seconds (`INTEGER`), JSON stored as `TEXT` with `CHECK(json_valid(...))`. Every content table has `site_id`, and **every index on a content table, including `WITHOUT ROWID` primary keys, starts with `site_id`**. There are exactly four exceptions, deliberate cross-site indexes used only by cron and marked ⚙: `posts_sched`, `posts_trashed`, `links_due`, `render_queue_age`. They are listed by name in the test's allowlist (§5). Control-DB tables are global by design and exempt.
 
 ### 4.1 Control DB (`DB`, always the primary database)
 
@@ -218,7 +264,7 @@ CREATE TABLE sites (
   locale            TEXT NOT NULL DEFAULT 'en',
   timezone          TEXT NOT NULL DEFAULT 'UTC',
   content_version   INTEGER NOT NULL DEFAULT 1,
-  listing_version   INTEGER NOT NULL DEFAULT 1,
+  listing_versions  TEXT NOT NULL DEFAULT '{"_all":1}' CHECK (json_valid(listing_versions)), -- {"_all":n,"type:post":n,"term:12":n}
   render_generation INTEGER NOT NULL DEFAULT 1,
   config_version    INTEGER NOT NULL DEFAULT 1,        -- redirects map / site config reload
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER
@@ -290,6 +336,17 @@ CREATE TABLE audit_log (
 CREATE INDEX audit_site ON audit_log(site_id, created_at DESC);
 CREATE INDEX audit_user ON audit_log(user_id, created_at DESC);
 
+-- Role assignments live in the CONTROL DB: auth checks and "which sites can I access" must work
+-- without querying every shard. (Fixes the content-DB index that didn't start with site_id.)
+CREATE TABLE memberships (
+  site_id INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role    TEXT NOT NULL CHECK (role IN ('admin','editor','author','contributor')),
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (site_id, user_id)
+) WITHOUT ROWID;
+CREATE INDEX memberships_user ON memberships(user_id);  -- control DB: not subject to the site_id-first rule
+
 CREATE TABLE usage_daily (                             -- only written by admin/cron paths, never page views
   day TEXT NOT NULL, metric TEXT NOT NULL, value INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (day, metric)
@@ -303,16 +360,14 @@ CREATE TABLE jobs (                                    -- cron cursors / locks
 ### 4.2 Content tables (live in the site's shard; v1 = same `DB`)
 
 ```sql
-CREATE TABLE site_users (                              -- role + per-site author profile
+CREATE TABLE authors (                                 -- per-site public author profile (role lives in control.memberships)
   site_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('admin','editor','author','contributor')),
   author_slug TEXT NOT NULL, display_name TEXT NOT NULL, bio TEXT,
   avatar_media_id INTEGER, social TEXT,                -- JSON sameAs links for Person schema
   created_at INTEGER NOT NULL,
   PRIMARY KEY (site_id, user_id)
 ) WITHOUT ROWID;
-CREATE UNIQUE INDEX site_users_slug ON site_users(site_id, author_slug);
-CREATE INDEX site_users_user ON site_users(user_id);   -- "which sites can I access"
+CREATE UNIQUE INDEX authors_slug ON authors(site_id, author_slug);
 
 CREATE TABLE settings (                                -- general, reading/homepage, theme.<name>, seo.*,
   site_id INTEGER NOT NULL, key TEXT NOT NULL,         -- robots_txt, llms_txt, verification, analytics,
@@ -383,9 +438,9 @@ CREATE INDEX posts_trashed ON posts(trashed_at)    WHERE status = 'trash';      
 CREATE TABLE post_meta (                               -- custom field values
   site_id INTEGER NOT NULL, post_id INTEGER NOT NULL,
   meta_key TEXT NOT NULL, meta_value TEXT,
-  PRIMARY KEY (post_id, meta_key)
+  PRIMARY KEY (site_id, post_id, meta_key)
 ) WITHOUT ROWID;
-CREATE INDEX post_meta_site ON post_meta(site_id, meta_key);
+CREATE INDEX post_meta_key ON post_meta(site_id, meta_key, meta_value);  -- query posts by field value
 
 CREATE TABLE post_revisions (
   id INTEGER PRIMARY KEY, site_id INTEGER NOT NULL, post_id INTEGER NOT NULL,
@@ -396,7 +451,7 @@ CREATE TABLE post_revisions (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX revisions_post ON post_revisions(site_id, post_id, created_at DESC);
-CREATE UNIQUE INDEX revisions_autosave ON post_revisions(post_id, author_id) WHERE kind = 'autosave';
+CREATE UNIQUE INDEX revisions_autosave ON post_revisions(site_id, post_id, author_id) WHERE kind = 'autosave';
 
 CREATE TABLE terms (
   id INTEGER PRIMARY KEY, site_id INTEGER NOT NULL,
@@ -414,10 +469,10 @@ CREATE TABLE post_terms (                              -- denormalized for index
   site_id INTEGER NOT NULL, term_id INTEGER NOT NULL, post_id INTEGER NOT NULL,
   is_public INTEGER NOT NULL DEFAULT 0,                -- = post is published
   sort_at INTEGER,                                     -- = post.published_at
-  PRIMARY KEY (term_id, post_id)
+  PRIMARY KEY (site_id, term_id, post_id)
 ) WITHOUT ROWID;
 CREATE INDEX post_terms_archive ON post_terms(site_id, term_id, is_public, sort_at DESC);
-CREATE INDEX post_terms_post    ON post_terms(site_id, post_id);
+CREATE INDEX post_terms_post    ON post_terms(site_id, post_id, term_id);
 
 CREATE TABLE media (
   id INTEGER PRIMARY KEY, site_id INTEGER NOT NULL,
@@ -447,13 +502,21 @@ CREATE TABLE menu_items (
 );
 CREATE INDEX menu_items_tree ON menu_items(site_id, menu_id, parent_id, position);
 
-CREATE TABLE widgets (
+-- Header / footer / sidebar / hook layouts (builder data). See §6.14.
+CREATE TABLE theme_parts (
   id INTEGER PRIMARY KEY, site_id INTEGER NOT NULL,
-  area TEXT NOT NULL, position INTEGER NOT NULL,
-  kind TEXT NOT NULL,                                  -- recent_posts, categories, search, html, block, menu…
-  title TEXT, config TEXT NOT NULL DEFAULT '{}', active INTEGER NOT NULL DEFAULT 1
+  kind TEXT NOT NULL CHECK (kind IN ('header','footer','sidebar','hook')),
+  name TEXT NOT NULL,
+  data TEXT NOT NULL CHECK (json_valid(data)),         -- header/footer: {desktop:{rows}, mobile:{rows}, options}
+                                                       -- sidebar/hook: block document (same JSON as the editor)
+  conditions TEXT NOT NULL DEFAULT '{"all":true}' CHECK (json_valid(conditions)),
+                                                       -- include/exclude: post types, ids, terms, templates, home, 404…
+  hook TEXT,                                           -- for kind='hook': before_header, after_content, before_footer…
+  priority INTEGER NOT NULL DEFAULT 10,
+  active INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER NOT NULL
 );
-CREATE INDEX widgets_area ON widgets(site_id, area, position);
+CREATE INDEX theme_parts_kind ON theme_parts(site_id, kind, active, priority);
 
 CREATE TABLE redirects (
   id INTEGER PRIMARY KEY, site_id INTEGER NOT NULL,
@@ -529,7 +592,7 @@ CREATE TABLE render_queue (                            -- fallback when Queues b
   enqueued_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (site_id, task)
 ) WITHOUT ROWID;
-CREATE INDEX render_queue_age ON render_queue(enqueued_at);
+CREATE INDEX render_queue_age ON render_queue(enqueued_at);                       -- ⚙ cron
 
 CREATE TABLE indexnow_queue (
   site_id INTEGER NOT NULL, url TEXT NOT NULL, enqueued_at INTEGER NOT NULL,
@@ -567,7 +630,8 @@ Notes:
 
 ### 4.3 KV layout (`CONFIG`)
 - `host:<hostname>` → `{ siteId }` (written only when domains change)
-- `site:<id>` → `{ handle, shard, theme, locale, tz, primaryHost, trailingSlash, cv, lv, gen, configVersion, flags }` (1 write per publish/settings change)
+- `site:<id>` → `{ handle, shard, theme, locale, tz, primaryHost, trailingSlash, flags }` (written only when site settings change)
+- **No versions in KV.** Publishing, scheduled publishing, comments and imports perform **zero** KV writes.
 
 ### 4.4 R2 layout
 - `STORE` (private): `sites/<id>/html/<path>/index.html`, `sites/<id>/sitemaps/*.xml`, `sites/<id>/feeds/*`, `sites/<id>/redirects.json`, `sites/<id>/llms.txt`, `backups/<date>/<site>/<table>-<n>.ndjson`
@@ -579,9 +643,9 @@ Notes:
 
 1. **Only `db/dal/*` can touch D1.** Biome `noRestrictedImports` forbids importing the raw client anywhere else.
 2. DAL entry point is `forSite(env, site)` → returns repositories whose every statement binds `site_id` (never `WHERE id = ?` alone — always `WHERE site_id = ? AND id = ?`). Updates/deletes assert `meta.changes` and throw on 0 rows when a row was expected.
-3. Request context carries `site` (resolved from Host for public, from the `X-MP-Site` header + `site_users` check for admin). RBAC capability check happens before the DAL is constructed.
+3. Request context carries `site` (resolved from Host for public, from the `X-MP-Site` header + `memberships` check for admin). RBAC capability check happens before the DAL is constructed.
 4. R2 keys always built by a helper that prefixes `sites/<id>/` / `s/<id>/`; media ids are verified against `site_id` before any R2 op.
-5. **Tests** (`tests/worker/tenancy.*.test.ts`): seed sites A and B; for every DAL method and every admin endpoint, prove that A's session/context cannot read, list, update, delete, attach terms/media, restore revisions, or search B's data; FTS queries can't return B's rows; public host A can't render B's paths; cache keys can't collide across hosts. A table-driven test also asserts every content table has `site_id` and every non-⚙ index starts with it (reads `sqlite_schema`).
+5. **Tests** (`tests/worker/tenancy.*.test.ts`): seed sites A and B; for every DAL method and every admin endpoint, prove that A's session/context cannot read, list, update, delete, attach terms/media, restore revisions, or search B's data; FTS queries can't return B's rows; public host A can't render B's paths; cache keys can't collide across hosts. A schema test reads `sqlite_schema` and `pragma_index_info` and asserts that every content table has `site_id`, and that the first column of every index and `WITHOUT ROWID` primary key is `site_id`, except for the four named entries in `CRON_INDEX_ALLOWLIST`. Adding a new unscoped index fails CI until someone allowlists it in review. A companion test asserts that allowlisted indexes are only referenced from `worker/src/cron/**` (system DAL).
 
 ---
 
@@ -593,9 +657,9 @@ Notes:
 
 6.3 **SEO analysis** — runs entirely in the browser (Web Worker) using `packages/shared/seo-analysis`; the score is saved with the post. Internal link suggestions = one FTS5 query (`/api/v1/seo/link-suggestions`) on demand.
 
-6.4 **404 monitor** — no write per 404: an in-isolate counter batches paths and flushes at most once per 60 s per isolate via `waitUntil` (upsert, `hits = hits + n`); known bot/scanner paths (`/wp-login.php`, `.env`, etc.) are dropped; hard daily cap on 404 writes.
+6.4 **404 monitor** — no write per 404: an in-isolate counter batches paths and flushes at most once per 60 s per isolate via `waitUntil` (upsert, `hits = hits + n`), with a hard daily cap on 404 writes. Scanner traffic never reaches the Worker in the first place (§6.13); the in-Worker list is only a backstop for `workers.dev` and zones where the rules aren't installed.
 
-6.5 **KV write guard** — counter in `usage_daily`; above 900 writes/day, publishes stop writing KV and public isolates switch to a 5-minute KV TTL + D1 version check on the admin side only. The usage page warns before this happens.
+6.5 *(removed: there's no KV write guard any more, since versions live in D1; see §1.3)*
 
 6.6 **Search** — `/search?q=` is server-rendered (no JS), one FTS5 query, cached in the edge cache by query string with the site's `cv`. Noindexed by default.
 
@@ -611,15 +675,86 @@ Notes:
 
 6.12 **HTML caching headers** — edge entries stored with long `s-maxage` (invalidated by version); browsers get `Cache-Control: public, max-age=60, stale-while-revalidate=600` + `ETag` (configurable). A short browser max-age saves Worker requests on back/forward navigation and repeat views.
 
+6.13 **Edge protection before the Worker (WAF, free tier).** WAF rules run before Workers on custom domains, so blocked requests **don't use the 100k request budget**. Free plan per zone: 5 custom rules + 1 rate-limiting rule (IP-based, 10 s period, 10 s block). Regex (`matches`) is not available on Free, so rules use `starts_with` / `ends_with` / `contains` / `in {}`. Every rule is scoped with `http.host in {<masterPress hostnames on this zone>}` so other apps on the same zone are unaffected.
+
+| # | Rule (action) | Expression (abridged) |
+|---|---|---|
+| C1 | **Block scanners** | `ends_with(path,".php")` (masterPress serves no PHP), `starts_with(path,"/wp-admin")`, `/xmlrpc`, `/.env`, `/.git`, `/.aws`, `/cgi-bin`, `/phpmyadmin`, `/vendor/phpunit`, `ends_with(path,".asp")`/`".aspx"`/`".jsp"`. **Not blocked:** `/wp-content/uploads/*`, which an imported WordPress site needs so old image URLs 301 to the new media |
+| C2 | **Block unexpected methods/POSTs** | method not in `{GET HEAD POST OPTIONS}`, or `POST` to a public host whose path isn't `/_mp/comment` |
+| C3 | **Block empty / obviously fake user agents** | `http.user_agent eq ""` or a short list of known attack-tool UAs |
+| C4–C5 | reserved for you | |
+| R1 | **Rate limit** (the single free rule) | `path eq "/search"` or `starts_with(path,"/_mp/comment")` or (admin host and `starts_with(path,"/api/v1/auth/")`): **> 10 requests / 10 s per IP → block 10 s** |
+
+Install: `scripts/waf.ts` (also offered when you attach a domain) applies these idempotently through the Rulesets API (`http_request_firewall_custom` + `http_ratelimit` phase entrypoints). It needs the optional API token with *Zone WAF: Edit*; without one, the README has copy-paste expressions. Bot Fight Mode (free toggle) is documented as optional. It's not enabled by default, because it can't be skipped per path and may challenge legitimate tools. The in-Worker scanner list and the D1 `auth_throttle` stay as a backstop (for `workers.dev` and zones without the rules).
+
+6.14 **Theme system: "Atlas" builder theme (Kadence-style feature set, our own implementation)**
+
+*Customizer (global, per site):*
+- **Colors:** 9-slot palette with light and dark variants, plus link and button colors.
+- **Typography:** body and heading fonts from a bundled set of self-hosted woff2 fonts or system stacks, with size scale, weights and line height.
+- **Layout:** container, content, narrow and sidebar widths; spacing scale; border radius.
+- **Buttons and forms.**
+- **Per-context layouts** for each post type, archive, search and 404:
+  - content style (normal, narrow, full-width, boxed) and sidebar (none, left, right, plus which one)
+  - title area (in content or above, with optional background image), breadcrumbs on/off
+  - meta items and their order (author, date, updated, terms, reading time, comments)
+  - featured image placement, author box, related posts, prev/next
+  - archive card layout (grid or list, columns, excerpt length)
+
+*Header builder (desktop and mobile edited independently):*
+- **Structure:** 3 rows (top, main, bottom) × 5 slots (left, center-left, center, center-right, right).
+- **Elements** (drag and drop): logo/site identity, primary nav, secondary nav, search (inline form or icon → popover form), button ×2, HTML/text (block content), social icons, divider, contact info, widget area, language switcher (hreflang-aware), mobile toggle and mobile nav.
+- **Row options:** height, background, border, contained or full width, per-device visibility.
+- **Header options:**
+  - sticky row, using CSS `position: sticky`
+  - transparent header, by conditions (e.g. home page only)
+  - shrink on scroll, using CSS scroll-driven animations as progressive enhancement
+- **No JavaScript:**
+  - desktop dropdowns use `:hover` and `:focus-within`
+  - mobile submenus use `<details>`
+  - the off-canvas mobile drawer uses the HTML `popover` attribute and a `popovertarget` button
+
+*Footer builder:*
+- **Structure:** 3 rows × 1–6 columns with layout presets (equal, 2:1, 1:2, 1:1:2, …) and per-breakpoint stacking.
+- **Elements:** widget areas 1–6, footer nav, copyright with tokens `{year}` / `{site_title}`, social icons, HTML, logo.
+
+*Sidebars:*
+- **Content:** unlimited named sidebars. Each is a block document built from the same editor blocks, plus dynamic blocks: recent posts, related posts, categories, tag cloud, search form, menu, social, author box, sticky TOC.
+- **Assignment:** by conditions, with a per-post override.
+- **Sticky:** sticky sidebar via CSS.
+
+*Hooks (similar to Kadence's "Elements"):* inject block content at named points (before header, after title, before content, after content, before footer) with include/exclude conditions. Example: a CTA after every post in category X.
+
+*Conditional parts:* several headers, footers or sidebars can exist; the most specific condition wins, with ties broken by `priority`.
+
+*Per-post overrides* (post_meta `_mp_layout`): hide header, footer, title or sidebar; transparent header; content width; sidebar choice.
+
+*Storage:* layouts in `theme_parts`, customizer values in `settings` (`theme.atlas`). Saving any of these bumps `gen` once.
+
+*Live preview at zero Worker cost:* the theme package is isomorphic (no Worker APIs), so the admin builder renders the preview iframe **in the browser** with the same code and a one-time sample-data fetch. Dragging an element costs no requests; only Save does.
+
+*Render performance:* on save, static parts of headers, footers and sidebars are pre-rendered into HTML fragments and cached in R2 and isolate memory. Per page, only these are rendered:
+- `aria-current` on the active menu item (placeholder replacement)
+- the language-switcher URL
+- dynamic blocks such as "Recent posts", which record their listing dependencies (§1.3)
+
+Customizer output is a ~1–2 KB block of CSS variables inlined with critical CSS. The shared base stylesheet is one hashed static file.
+
+*Starter presets (the "2 starter themes"):* **Blog** has logo left / nav right, a right sidebar (search, recent posts, categories) and a 3-column footer. **Business** has a top bar (contact + social), a transparent header with a CTA button on the home page, full-width pages and a 4-column footer. One click applies a preset's layouts, customizer settings and demo menus. Presets are plain JSON, so more can be added without code.
+
+*Theme tests:* no `<script>` in output except the speculation-rules JSON and opt-in Turnstile/analytics; every `<img>` has width and height; fixed header row heights (CLS ≈ 0); keyboard navigation and focus order of menus and the drawer (Playwright + axe); Lighthouse CI on both presets.
+
+*Out of scope:* e-commerce/cart elements.
+
 ---
 
 ## 7. Build phases & exit criteria
 
 | Phase | Scope | Exit tests |
 |---|---|---|
-| 1 | Monorepo, wrangler.jsonc, migrations, site resolution, DAL + tenancy, passkey auth, sessions, RBAC, setup script, superadmin sites/domains/users | tenancy suite, auth/RBAC suite, resolver cache tests, `wrangler deploy --dry-run` |
+| 1 | Monorepo, wrangler.jsonc, migrations, site resolution + D1 version revalidation, DAL + tenancy, passkey auth, sessions, RBAC (`memberships`), setup script, WAF script, superadmin sites/domains/users. **CPU benchmark harness**: the single-pass content walker/renderer and save path built first and benchmarked on 500–15,000-word fixtures | tenancy suite + schema index-rule test, auth/RBAC suite, resolver/version tests (monotonic `>=`, refresh de-dup, no loop), **publish CPU p99 ≤ 5 ms @ 5k words** (else queue-render becomes default), `wrangler deploy --dry-run` |
 | 2 | Posts/pages/CPT/fields/taxonomies, revisions/autosave/trash/schedule, media pipeline, admin editor | DAL + API tests, browser image-encode unit tests, Playwright editor flow |
-| 3 | Themes (blog, business), render pipeline, edge cache + R2 + SWR, publish flow, menus/widgets | pipeline tests (no D1 on cache hit — asserted via binding spies), CPU microbenchmarks < 5 ms render, Lighthouse CI |
+| 3 | Atlas theme + presets, header/footer/sidebar/hook builder + customizer UI with in-browser preview, render pipeline, edge cache + R2 + SWR, dependency tracking, publish flow + queue-render fallback, menus | pipeline tests (no *awaited* D1 call on a cache hit — asserted via binding spies), dependency tests (publishing a post marks exactly the right pages stale), theme a11y/no-JS tests, Lighthouse CI |
 | 4 | SEO: meta/robots/canonical, SERP preview, analyzer, JSON-LD graph, OG/X, sitemaps, robots/llms, hreflang, IndexNow, redirects, 404 monitor | schema validation tests against schema.org shapes, sitemap XSD validation, redirect matrix tests |
 | 5 | Importer, FTS search, feeds, backups, cron/queue, usage dashboard, broken links, AI helper (off) | feed validation, cron tick CPU/subrequest budget tests, importer fixtures (real WXR samples) |
 | 6 | Perf audit, security review, docs, seed data | Lighthouse 100 mobile, CSP/headers tests, full README walkthrough on a clean account |
@@ -630,8 +765,20 @@ Notes:
 
 See the summary in the chat; they are repeated here for the record:
 1. Domains: which domain(s) on your Cloudflare account should be the admin host and the media host?
-2. Is ≤ ~60 s global propagation after publish (KV consistency) acceptable?
+2. ~~Propagation~~ resolved in rev 2: ≤ ~30 s via D1 versions, no KV.
 3. Passkeys-only login (no passwords) — OK?
 4. Multilingual model: languages inside one site with `/xx/` path prefixes, or one site per language linked by translation groups?
-5. OK to use an optional Cloudflare API token (Analytics Read, + Workers Routes Edit for domain automation)?
+5. OK to use an optional Cloudflare API token (Account Analytics: Read; Workers Routes: Edit for domain automation; Zone WAF: Edit for §6.13)?
 6. Every-minute cron (1,440 requests/day) or every 5 minutes (288/day, scheduled posts up to 5 min late)?
+
+---
+
+## Revision log
+- **rev 2 (2026-12-10)** — review fixes:
+  1. Cache freshness check uses monotonic `>=`, with refresh de-duplication.
+  2. Listing dependency tracking (`deps` per page, `lv` scopes per type/term) so dynamic parts on single pages stay current.
+  3. Tenancy index fixes: `post_meta`/`post_terms` PKs and the autosave index now start with `site_id`; roles moved to control-DB `memberships`; explicit 4-entry cron allowlist.
+  4. WAF custom rules and rate limiting in front of the Worker.
+  5. Content versions moved from KV to D1 with background revalidation (KV guard removed); importer and bulk operations bump versions once.
+  6. Publish CPU strategy (single-pass walker, no minify pass), benchmark gate moved to Phase 1, queue-render fallback.
+  7. Theme changed to the Atlas builder theme (header/footer/sidebar/hooks builder + customizer) with Blog and Business presets.
