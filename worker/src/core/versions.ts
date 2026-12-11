@@ -23,7 +23,8 @@ export interface PageStamp {
   deps: Record<string, number>;
 }
 
-export const SCOPE_RE = /^(_all|type:[a-z][a-z0-9_]{0,31}|term:\d{1,15})$/;
+/** `tax:<name>` changes only with per-term SEO (indexability), which taxonomy sitemaps depend on. */
+export const SCOPE_RE = /^(_all|type:[a-z][a-z0-9_]{0,31}|tax:[a-z][a-z0-9_]{0,31}|term:\d{1,15})$/;
 /** Above this many term scopes a page's deps collapse to its type scope (bounds R2 metadata size). */
 export const MAX_TERM_DEPS = 8;
 

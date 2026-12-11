@@ -128,6 +128,8 @@ export async function renderDocument(
   const types = sitemapTypes(st);
   const taxes = sitemapTaxonomies(st);
   const frontId = st.reading.front === 'page' ? st.reading.frontPageId : null;
+  // A front page that lists posts goes in the first page sitemap (or the post one if pages are noindex).
+  const homeType = frontId || !types.includes('post') ? null : types.includes('page') ? 'page' : 'post';
   const loc = (p: string) => absoluteLoc(origin, p);
   const base = mediaBase(env);
 
@@ -137,14 +139,16 @@ export async function renderDocument(
       ...taxes.map((t) => sm.termCount(t, origin)),
     ];
     for (const t of types) deps.add(`type:${t}`);
-    for (const t of taxes) for (const ot of objectTypes(st, t)) deps.add(`type:${ot}`);
+    for (const t of taxes) {
+      deps.add(`tax:${t}`);
+      for (const ot of objectTypes(st, t)) deps.add(`type:${ot}`);
+    }
     const res = stmts.length ? await db.batch(stmts) : [];
     const refs: SitemapRef[] = [];
     types.forEach((t, i) => {
       const chunks = (res[i]?.results ?? []) as Array<{ chunk: number; n: number; lastmod: number | null }>;
       // A front page listing posts is listed with the pages (first page sitemap), even with no pages.
-      if (!chunks.length && t === 'page' && !frontId && types.includes('post'))
-        chunks.push({ chunk: 1, n: 0, lastmod: null });
+      if (!chunks.length && t === homeType) chunks.push({ chunk: 1, n: 0, lastmod: null });
       for (const c of chunks)
         refs.push({ loc: loc(sitemapPath({ kind: 'type', name: t, chunk: c.chunk })), lastmod: c.lastmod });
     });
@@ -161,7 +165,7 @@ export async function renderDocument(
   if (file.kind === 'type') {
     if (!types.includes(file.name)) return done(null, XML);
     deps.add(`type:${file.name}`);
-    const homeHere = file.name === 'page' && file.chunk === 1 && !frontId && types.includes('post');
+    const homeHere = file.name === homeType && file.chunk === 1;
     const stmts = [sm.postChunk(file.name, origin, file.chunk)];
     if (homeHere) {
       deps.add('type:post');
@@ -191,6 +195,7 @@ export async function renderDocument(
 
   if (file.kind === 'tax') {
     if (!taxes.includes(file.name)) return done(null, XML);
+    deps.add(`tax:${file.name}`);
     for (const ot of objectTypes(st, file.name)) deps.add(`type:${ot}`);
     const { results } = await sm
       .termChunk(file.name, origin, file.chunk)

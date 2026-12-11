@@ -149,9 +149,9 @@ seoRoutes.put('/seo/terms/:id', async (c) => {
   const id = idParam(c);
   const input = await readJson(c, TermSeo);
   const exists = await contentDb(c)
-    .prepare('SELECT 1 AS x FROM terms WHERE site_id = ? AND id = ?')
+    .prepare('SELECT taxonomy FROM terms WHERE site_id = ? AND id = ?')
     .bind(c.get('site').id, id)
-    .first();
+    .first<{ taxonomy: string }>();
   if (!exists) throw bad('Not found', 404);
   const robots =
     input.robots.index && input.robots.follow && robotsContent(input.robots) === robotsContent(null);
@@ -169,7 +169,8 @@ seoRoutes.put('/seo/terms/:id', async (c) => {
         clock.now(),
       ),
     ],
-    { scopes: [`term:${id}`] },
+    // The term page, and the taxonomy's sitemap (indexability may have changed).
+    { scopes: [`term:${id}`, `tax:${exists.taxonomy}`] },
   );
   await audit(c, { siteId: c.get('site').id, action: 'seo.term', entityType: 'term', entityId: id });
   return c.json({ seo: input });
@@ -201,11 +202,12 @@ async function cleanRedirect(c: Ctx, body: z.infer<typeof RedirectBody>, id: num
     if (problem) throw bad(problem, 422);
   } else {
     let raw = source;
-    try {
-      const u = new URL(raw, 'http://x');
-      raw = u.pathname; // accept a pasted full URL; only the path matters
-    } catch {
-      /* keep as-is */
+    if (/^https?:\/\//i.test(raw)) {
+      try {
+        raw = new URL(raw).pathname; // a pasted full URL: only the path matters
+      } catch {
+        throw bad('Source must be a path like /old-page', 422);
+      }
     }
     if (!raw.startsWith('/')) throw bad('Source must be a path like /old-page', 422);
     const p = canonicalPath(raw);
@@ -323,7 +325,7 @@ seoRoutes.delete('/redirects/:id', async (c) => {
     entityId: id,
     meta: { source: existing.source },
   });
-  return c.body(null, 204);
+  return c.json({ ok: true });
 });
 
 seoRoutes.post('/redirects/delete', async (c) => {
