@@ -178,5 +178,40 @@ export interface HeadInfo {
   description: string;
   canonical: string | null;
   robots: string | null;
-  ogImage: string | null;
+  /** Open Graph (Facebook, LinkedIn, Slack…). */
+  og?: OpenGraph | null;
+  /** X card; X falls back to og:* for anything not set here. */
+  twitter?: TwitterCard | null;
+  /** hreflang alternates, x-default included when there is one. */
+  alternates?: Array<{ hreflang: string; href: string }>;
+  /** Search console verification tags (name → content). */
+  verification?: Array<{ name: string; content: string }>;
+  /** Serialized JSON-LD graph, already safe inside a script element. */
+  jsonLd?: string | null;
+  /** Language of this page when it differs from the site's (translations). */
+  lang?: string | null;
+}
+
+export interface OpenGraph {
+  type: 'website' | 'article' | 'profile';
+  title: string;
+  description: string;
+  url: string | null;
+  locale: string;
+  image: { url: string; width: number | null; height: number | null; alt: string } | null;
+  article?: {
+    publishedTime: string;
+    modifiedTime: string;
+    section: string | null;
+    tags: string[];
+  };
+}
+
+export interface TwitterCard {
+  card: 'summary' | 'summary_large_image';
+  site: string | null;
+  title: string | null;
+  description: string | null;
+  image: string | null;
+  imageAlt: string | null;
 }

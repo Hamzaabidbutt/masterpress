@@ -4,6 +4,7 @@
  * nothing for it.
  */
 
+import { parseSeoSettings, type SeoSettings } from '@masterpress/shared/seo';
 import type { Img, MenuNode, Needs, Part, ThemeData } from '@masterpress/theme-atlas';
 import { ATLAS_CSS } from '@masterpress/theme-atlas/css';
 import {
@@ -24,6 +25,8 @@ import type { D1Handle } from '../db/dal/model';
 import type { MediaCols } from '../db/dal/public';
 import { publicDal } from '../db/dal/public';
 import { mediaBase } from '../lib/media-url';
+import { shareImage } from '../seo/head';
+import type { LdImage } from '../seo/jsonld';
 
 export interface PostTypeInfo {
   name: string;
@@ -48,15 +51,23 @@ export interface SiteTheme {
   }>;
   /** Union of listings any part could need: loaded in the same batch as the page (one round trip). */
   maxNeeds: Needs;
+  seo: SeoSettings;
+  /** Fallback share image (SEO settings), and the logo as a JSON-LD image. */
+  socialImage: LdImage | null;
+  logoImage: LdImage | null;
 }
 
-export const SETTINGS_KEYS = ['site.identity', 'reading', 'theme.atlas'] as const;
+export const SETTINGS_KEYS = ['site.identity', 'reading', 'theme.atlas', 'seo'] as const;
 
 interface Variant {
   w: number;
   h: number | null;
   fmt: string;
   key: string;
+}
+
+function mediaImage(m: MediaCols | undefined, base: string): LdImage | null {
+  return m ? shareImage({ key: m.mKey, w: m.mW, h: m.mH, alt: m.mAlt, variants: m.mVariants }, base) : null;
 }
 
 export function toImg(m: MediaCols, base: string, alt?: string | null): Img | null {
@@ -235,8 +246,9 @@ export async function loadSiteTheme(
     else hooks.push({ ...part, data: data.data as HookData });
   }
 
+  const seo = parseSeoSettings(settings.get('seo'));
   const base = mediaBase(env);
-  const mediaIds = [idv.logoMediaId, idv.iconMediaId].filter((x): x is number => !!x);
+  const mediaIds = [idv.logoMediaId, idv.iconMediaId, seo.social.imageId].filter((x): x is number => !!x);
   const media = new Map<number, MediaCols>();
   if (mediaIds.length) {
     const { results } = await q.mediaByIds(mediaIds).all<MediaCols & { id: number }>();
@@ -283,6 +295,11 @@ export async function loadSiteTheme(
       objectTypes: json<string[]>(t.objectTypes as string, ['post']),
     })),
     maxNeeds: maxNeeds(sidebars),
+    seo,
+    socialImage: seo.social.imageId ? mediaImage(media.get(seo.social.imageId), base) : null,
+    logoImage: logoRow?.mKey
+      ? { url: base + logoRow.mKey, width: logoRow.mW, height: logoRow.mH, alt: site.name }
+      : null,
   };
   themeCache.set(key, out);
   return out;

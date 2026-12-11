@@ -36,6 +36,10 @@ export interface SingleRow extends CardRow {
   contentHtml: string | null;
   authorBio: string | null;
   commentStatus: string;
+  locale: string | null;
+  translationGroup: number | null;
+  /** The author's user id (author archive URL / JSON-LD person). */
+  authorId: number;
 }
 
 export interface TermRow {
@@ -58,6 +62,8 @@ const CARD = `p.id, p.type, p.title, p.path, p.excerpt, substr(p.content_text, 1
   (SELECT json_group_array(json_object('id', t.id, 'name', t.name, 'path', t.path))
      FROM post_terms pt JOIN terms t ON t.site_id = pt.site_id AND t.id = pt.term_id
     WHERE pt.site_id = p.site_id AND pt.post_id = p.id AND t.taxonomy = 'category') AS cats`;
+
+const SINGLE_EXTRA = 'p.locale, p.translation_group AS translationGroup, p.author_id AS authorId';
 
 const JOINS = `LEFT JOIN authors a ON a.site_id = p.site_id AND a.user_id = p.author_id
   LEFT JOIN media m ON m.site_id = p.site_id AND m.id = p.featured_media_id`;
@@ -127,7 +133,7 @@ export function publicDal(d: D1Handle, siteId: number) {
       d
         .prepare(
           `SELECT ${CARD}, p.status, p.parent_id AS parentId, p.content_html AS contentHtml, a.bio AS authorBio,
-             p.comment_status AS commentStatus
+             p.comment_status AS commentStatus, ${SINGLE_EXTRA}
            FROM posts p ${JOINS} WHERE p.site_id = ? AND p.path = ? AND p.status = 'published'`,
         )
         .bind(siteId, path),
@@ -135,7 +141,7 @@ export function publicDal(d: D1Handle, siteId: number) {
       d
         .prepare(
           `SELECT ${CARD}, p.status, p.parent_id AS parentId, p.content_html AS contentHtml, a.bio AS authorBio,
-             p.comment_status AS commentStatus
+             p.comment_status AS commentStatus, ${SINGLE_EXTRA}
            FROM posts p ${JOINS} WHERE p.site_id = ? AND p.id = ? AND p.status = 'published'`,
         )
         .bind(siteId, id),
@@ -155,14 +161,14 @@ export function publicDal(d: D1Handle, siteId: number) {
     redirectExact: (path: string) =>
       d
         .prepare(
-          "SELECT target, status FROM redirects WHERE site_id = ? AND source = ? AND match = 'exact' AND active = 1",
+          "SELECT id, source, target, status FROM redirects WHERE site_id = ? AND source = ? AND match = 'exact' AND active = 1",
         )
         .bind(siteId, path),
     /** Longest matching prefix redirect (`/old` covers `/old/child`). Prefix rows are few per site. */
     redirectPrefix: (path: string) =>
       d
         .prepare(
-          `SELECT source, target, status FROM redirects WHERE site_id = ? AND active = 1 AND match = 'prefix'
+          `SELECT id, source, target, status FROM redirects WHERE site_id = ? AND active = 1 AND match = 'prefix'
              AND substr(?, 1, length(source) + 1) = source || '/' ORDER BY length(source) DESC LIMIT 1`,
         )
         .bind(siteId, path),
@@ -175,19 +181,32 @@ export function publicDal(d: D1Handle, siteId: number) {
            WHERE pt.site_id = ? AND pt.post_id = ? ORDER BY t.taxonomy, t.name`,
         )
         .bind(siteId, postId),
-    layoutMeta: (postId: number) =>
+    /** Layout overrides and structured facts (FAQ, videos, images) stored at save time. */
+    specialMeta: (postId: number) =>
       d
         .prepare(
-          "SELECT meta_value AS v FROM post_meta WHERE site_id = ? AND post_id = ? AND meta_key = '_mp_layout'",
+          "SELECT meta_key AS k, meta_value AS v FROM post_meta WHERE site_id = ? AND post_id = ? AND meta_key IN ('_mp_layout', '_mp_struct')",
         )
         .bind(siteId, postId),
+    /** Per-object SEO fields, with the social image override's media row joined in. */
     seo: (objectType: 'post' | 'term' | 'home', objectId: number) =>
       d
         .prepare(
-          `SELECT title, description, canonical, robots, primary_term_id AS primaryTermId
-           FROM seo_meta WHERE site_id = ? AND object_type = ? AND object_id = ?`,
+          `SELECT s.title, s.description, s.canonical, s.robots, s.primary_term_id AS primaryTermId,
+             s.schema_type AS schemaType, s.breadcrumb_title AS breadcrumbTitle, s.og, s.twitter,
+             m.storage_key AS oKey, m.width AS oW, m.height AS oH, m.alt AS oAlt, m.variants AS oVariants
+           FROM seo_meta s LEFT JOIN media m ON m.site_id = s.site_id AND m.id = json_extract(s.og, '$.imageId')
+           WHERE s.site_id = ? AND s.object_type = ? AND s.object_id = ?`,
         )
         .bind(siteId, objectType, objectId),
+    /** Published translations of a post (hreflang). */
+    translations: (group: number) =>
+      d
+        .prepare(
+          `SELECT locale, path FROM posts WHERE site_id = ? AND translation_group = ? AND status = 'published'
+             AND path IS NOT NULL ORDER BY locale LIMIT 30`,
+        )
+        .bind(siteId, group),
     ancestors: (parentId: number) =>
       d
         .prepare(

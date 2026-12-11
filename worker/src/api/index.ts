@@ -9,6 +9,7 @@ import { memberRoutes } from './members';
 import { modelRoutes } from './model';
 import { networkRoutes } from './network';
 import { postRoutes } from './posts';
+import { seoRoutes } from './seo';
 import { serveShell } from './shell';
 
 export type { AppEnv } from './context';
@@ -28,6 +29,7 @@ siteRoutes.route('/', modelRoutes);
 siteRoutes.route('/', postRoutes);
 siteRoutes.route('/', mediaRoutes);
 siteRoutes.route('/', appearanceRoutes);
+siteRoutes.route('/', seoRoutes);
 adminApp.route('/api/v1/site', siteRoutes);
 
 // SPA: every client-side route under /admin/ gets the same shell.

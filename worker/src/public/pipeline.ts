@@ -13,10 +13,13 @@ import { RefreshGate } from '../core/version-store';
 import { isStampFresh, type PageStamp, type SiteVersions } from '../core/versions';
 import type { Env } from '../env';
 import { mediaBase } from '../lib/media-url';
+import { docKey, isDocumentPath, renderDocument } from '../seo/documents';
+import { cleanReferrer, hitMonitor } from '../seo/monitor';
 import { canonicalPath, htmlKey, normalizeQuery, securityHeaders } from './http';
 import { type RenderResult, renderPath } from './render';
 
 const gate = new RefreshGate(10_000);
+const HTML = 'text/html; charset=utf-8';
 
 /** Edge copies live long; freshness is decided by version, not TTL. */
 const EDGE_TTL = { page: 30 * 86400, notFound: 60, redirect: 300 };
@@ -47,7 +50,6 @@ export async function servePublic(
     return new Response('Method not allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
   }
   if (url.pathname.startsWith('/_mp/')) return plain(404, 'Not found');
-  if (url.pathname === '/robots.txt') return robotsTxt();
 
   const path = canonicalPath(url.pathname);
   if (!path) return plain(400, 'Bad request');
@@ -58,8 +60,24 @@ export async function servePublic(
   const q = isSearch ? normalizeQuery(url.searchParams.get('q')) : null;
   const key = `${url.protocol}//${url.host}${encoded}${q ? `?q=${encodeURIComponent(q)}` : ''}`;
   const origin = env.ENVIRONMENT === 'production' ? `https://${site.primaryHost ?? url.host}` : url.origin;
-  const job: Job = { env, site, path, q, key, origin, waitUntil };
+  const doc = isDocumentPath(path);
+  const job: Job = { env, site, path, q, key, origin, waitUntil, doc };
+  const res = await lookup(job, request, versions);
+  // Counted in memory, written at most once a minute per isolate (never a write per request).
+  const now = Date.now();
+  if (res.status === 404 && !doc)
+    hitMonitor.record404(site.id, site.shard, path, cleanReferrer(request.headers.get('referer')), now);
+  const rid = Number(res.headers.get('x-mp-rid') ?? 0);
+  if (rid) {
+    hitMonitor.recordRedirect(site.id, site.shard, rid, now);
+    res.headers.delete('x-mp-rid');
+  }
+  hitMonitor.maybeFlush(env, waitUntil, now);
+  return res;
+}
 
+async function lookup(job: Job, request: Request, versions: SiteVersions): Promise<Response> {
+  const { env, key, waitUntil } = job;
   const cache = caches.default;
   const hit = await cache.match(key);
   if (hit) {
@@ -69,14 +87,12 @@ export async function servePublic(
     return toClient(hit, request, 'STALE');
   }
 
-  if (!isSearch) {
-    const obj = await env.STORE.get(htmlKey(site.id, path));
+  if (job.path !== '/search') {
+    const obj = await env.STORE.get(storeKey(job));
     if (obj) {
       const stamp = readStamp(obj.customMetadata);
       const fresh = !!stamp && isStampFresh(stamp, versions);
-      const body = await obj.text();
-      const meta = obj.customMetadata ?? {};
-      const edge = pageResponse(env, body, meta.etag ?? '', meta.csp ?? '', fresh ? versions.cv : 0, 200);
+      const edge = storedResponse(env, obj, await obj.text(), fresh ? versions.cv : 0);
       if (fresh) {
         waitUntil(cache.put(key, edge.clone()));
         return toClient(edge, request, 'R2');
@@ -86,10 +102,22 @@ export async function servePublic(
     }
   }
 
-  const out = await renderPath(env, site, origin, path, q);
+  const out = await render(job);
   const res = edgeResponse(env, out);
   waitUntil(persist(job, out, res.clone(), false));
   return toClient(res, request, 'MISS');
+}
+
+const render = (job: Job): Promise<RenderResult> =>
+  job.doc
+    ? renderDocument(job.env, job.site, job.origin, job.path)
+    : renderPath(job.env, job.site, job.origin, job.path, job.q);
+
+const storeKey = (job: Job) => (job.doc ? docKey(job.site.id, job.path) : htmlKey(job.site.id, job.path));
+
+function storedResponse(env: Env, obj: R2ObjectBody, body: string, cv: number): Response {
+  const meta = obj.customMetadata ?? {};
+  return pageResponse(env, body, meta.etag ?? '', meta.csp ?? '', cv, 200, obj.httpMetadata?.contentType);
 }
 
 interface Job {
@@ -100,6 +128,8 @@ interface Job {
   key: string;
   origin: string;
   waitUntil: Wait;
+  /** robots.txt, llms.txt, sitemaps, IndexNow key: stored under docs/, not html/. */
+  doc: boolean;
 }
 
 /**
@@ -120,15 +150,11 @@ function background(job: Job, cv: number, fn: () => Promise<void>) {
 /** Stale edge entry: try the R2 copy first (fresh by stamp → just re-tag it), else re-render. */
 async function refresh(job: Job, versions: SiteVersions): Promise<void> {
   if (job.path !== '/search') {
-    const obj = await job.env.STORE.get(htmlKey(job.site.id, job.path));
+    const obj = await job.env.STORE.get(storeKey(job));
     if (obj) {
       const stamp = readStamp(obj.customMetadata);
       if (stamp && isStampFresh(stamp, versions)) {
-        const meta = obj.customMetadata ?? {};
-        await caches.default.put(
-          job.key,
-          pageResponse(job.env, await obj.text(), meta.etag ?? '', meta.csp ?? '', versions.cv, 200),
-        );
+        await caches.default.put(job.key, storedResponse(job.env, obj, await obj.text(), versions.cv));
         return;
       }
     }
@@ -137,18 +163,18 @@ async function refresh(job: Job, versions: SiteVersions): Promise<void> {
 }
 
 async function rerender(job: Job, hadStored: boolean): Promise<void> {
-  const out = await renderPath(job.env, job.site, job.origin, job.path, job.q);
+  const out = await render(job);
   await persist(job, out, edgeResponse(job.env, out), hadStored);
 }
 
 /** R2 put for storable pages (delete when the page is gone), then the edge copy. */
 async function persist(job: Job, out: RenderResult, edge: Response, hadStored: boolean): Promise<void> {
-  const k = htmlKey(job.site.id, job.path);
+  const k = storeKey(job);
   const ops: Promise<unknown>[] = [];
   if (out.kind === 'page' && out.status === 200 && out.storable) {
     ops.push(
       job.env.STORE.put(k, out.html, {
-        httpMetadata: { contentType: 'text/html; charset=utf-8' },
+        httpMetadata: { contentType: out.contentType ?? HTML },
         customMetadata: {
           cv: String(out.stamp.cv),
           gen: String(out.stamp.gen),
@@ -185,9 +211,10 @@ function pageResponse(
   csp: string,
   cv: number,
   status: 200 | 404,
+  contentType = HTML,
 ): Response {
   const h = new Headers({
-    'content-type': 'text/html; charset=utf-8',
+    'content-type': contentType,
     'cache-control': `public, max-age=${status === 200 ? EDGE_TTL.page : EDGE_TTL.notFound}`,
     'x-mp-cv': String(cv),
   });
@@ -198,11 +225,14 @@ function pageResponse(
 }
 
 function edgeResponse(env: Env, out: RenderResult): Response {
-  if (out.kind === 'page') return pageResponse(env, out.html, out.etag, out.csp, out.stamp.cv, out.status);
+  if (out.kind === 'page')
+    return pageResponse(env, out.html, out.etag, out.csp, out.stamp.cv, out.status, out.contentType);
   const h = new Headers({
     'x-mp-cv': String(out.stamp.cv),
     'cache-control': `public, max-age=${EDGE_TTL.redirect}`,
   });
+  // Rule id for the hit counter; stripped before the response leaves the Worker.
+  if (out.redirectId) h.set('x-mp-rid', String(out.redirectId));
   securityHeaders(h, env);
   if (out.kind === 'gone') {
     h.set('content-type', 'text/plain; charset=utf-8');
@@ -232,13 +262,6 @@ function toClient(res: Response, req: Request, state: string): Response {
     return new Response(null, { status: 304, headers: h });
   }
   return new Response(req.method === 'HEAD' ? null : res.body, { status, headers: h });
-}
-
-/** Static rules, no D1. Phase 4 adds the Sitemap line. Search results are an infinite URL space. */
-function robotsTxt(): Response {
-  return new Response('User-agent: *\nAllow: /\nDisallow: /search\nDisallow: /admin\n', {
-    headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=3600' },
-  });
 }
 
 function plain(status: number, text: string): Response {

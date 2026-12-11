@@ -100,7 +100,6 @@ export function render(theme: ThemeData, ctx: PageContext, path: string, data = 
         description: 'D',
         canonical: `https://demo.example${path}`,
         robots: null,
-        ogImage: null,
       },
       inlineCss: inlineCss(theme, r),
       speculation: speculationRules(theme.customizer.prefetch),

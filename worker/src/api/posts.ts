@@ -326,6 +326,11 @@ async function savePost(c: Ctx, prepared: PreparedSave, existing: PostRecord | n
     const found = await p.existing([], [featuredMediaId]);
     if (!found.media.has(featuredMediaId)) throw bad(`Media ${featuredMediaId} not found`);
   }
+  const socialIds = [input.seo?.og?.imageId].filter((x): x is number => !!x);
+  if (socialIds.length) {
+    const found = await p.existing([], socialIds);
+    for (const id of socialIds) if (!found.media.has(id)) throw bad(`Media ${id} not found`);
+  }
 
   // ── the batch ──
   const ref: PostRef = existing ? existing.id : 'new';
@@ -392,6 +397,7 @@ async function savePost(c: Ctx, prepared: PreparedSave, existing: PostRecord | n
   const touchedTerms = [...new Set([...before, ...termIds])];
   if (touchedTerms.length) stmts.push(p.recountTerms(touchedTerms));
   if (input.seo) stmts.push(p.upsertSeo(ref, input.seo, now));
+  stmts.push(p.setStructured(ref, structuredJson(prepared)));
   stmts.push(...p.fts(ref, isPublic ? { type, title: row.title, body: row.contentText } : null));
   stmts.push(...p.syncLinks(ref, isPublic || status === 'scheduled' ? linkRows(prepared) : [], now));
 
@@ -454,6 +460,20 @@ async function savePost(c: Ctx, prepared: PreparedSave, existing: PostRecord | n
     meta: existing && existing.status !== status ? { from: existing.status, to: status } : { status },
   });
   return { post: saved, warnings };
+}
+
+/** FAQ pairs, video embeds and images for JSON-LD and the image sitemap (null when there are none). */
+function structuredJson(prepared: PreparedSave): string | null {
+  const w = prepared.walk;
+  const v = {
+    faq: w.faq.slice(0, 50).map((f) => ({ q: f.question.slice(0, 500), a: f.answer.slice(0, 2000) })),
+    videos: w.videos.slice(0, 10),
+    images: w.images
+      .filter((i) => /^(https?:)?\/\//.test(i.src) || i.src.startsWith('/'))
+      .slice(0, 50)
+      .map((i) => ({ src: i.src, alt: i.alt.slice(0, 300), w: i.width, h: i.height })),
+  };
+  return v.faq.length || v.videos.length || v.images.length ? JSON.stringify(v) : null;
 }
 
 function linkRows(prepared: PreparedSave): LinkRow[] {
@@ -564,6 +584,9 @@ function parseSeo(r: Record<string, unknown>) {
     cornerstone: !!r.cornerstone,
     primaryTermId: r.primaryTermId ?? undefined,
     analysis: j(r.analysis),
+    og: j(r.og),
+    twitter: j(r.twitter),
+    breadcrumbTitle: r.breadcrumbTitle ?? undefined,
   };
 }
 

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SCHEMA_TYPES } from '../seo/settings';
 
 export const ROLES = ['admin', 'editor', 'author', 'contributor'] as const;
 export const Role = z.enum(ROLES);
@@ -67,13 +68,23 @@ export const RobotsDirectives = z.object({
   noarchive: z.boolean().optional(),
 });
 
+const SocialOverride = z.object({
+  title: z.string().max(200).optional(),
+  description: z.string().max(500).optional(),
+  imageId: z.number().int().positive().nullable().optional(),
+});
+
 export const SeoInput = z.object({
   title: z.string().max(300).optional(),
   description: z.string().max(500).optional(),
   focusKeywords: z.array(z.string().max(100)).max(5).optional(),
   canonical: z.url().max(2048).optional(),
   robots: RobotsDirectives.optional(),
-  schemaType: z.string().max(60).optional(),
+  schemaType: z.enum(SCHEMA_TYPES).optional(),
+  /** Social overrides (falls back to the SEO title/description and featured image). */
+  og: SocialOverride.optional(),
+  twitter: SocialOverride.omit({ imageId: true }).optional(),
+  breadcrumbTitle: z.string().max(120).optional(),
   cornerstone: z.boolean().optional(),
   primaryTermId: z.number().int().positive().optional(),
   analysis: z.record(z.string(), z.unknown()).optional(),

@@ -10,6 +10,7 @@
 import { autoExcerpt } from '@masterpress/shared/publish';
 import {
   collectNeeds,
+  type HeadInfo,
   inlineCss,
   type NeedsData,
   type PageContext,
@@ -23,12 +24,17 @@ import {
   speculationRules,
   type TermLink,
 } from '@masterpress/theme-atlas';
+import { IsolateCache } from '../core/isolate-cache';
 import { versionStore } from '../core/version-store';
 import { DepTracker, type PageStamp, parseVersionsRow, type SiteVersions } from '../core/versions';
 import type { D1Handle } from '../db/dal/model';
 import { type CardRow, publicDal, type SingleRow, type TermRow } from '../db/dal/public';
+import { redirectRuntimeDal } from '../db/dal/seo';
 import type { Env } from '../env';
 import { mediaBase } from '../lib/media-url';
+import { buildHead, type SeoPage, type SeoRow, type SeoSite, shareImage } from '../seo/head';
+import type { LdImage } from '../seo/jsonld';
+import { matchRedirect, type RedirectRule } from '../seo/redirects';
 import { cspFor, sha256b64, strongEtag } from './http';
 import { loadSiteTheme, type SiteTheme, toImg } from './theme-data';
 
@@ -50,9 +56,18 @@ export type RenderResult =
       stamp: PageStamp;
       /** Single posts/pages and listings go to R2; 404s and search results only to the edge cache. */
       storable: boolean;
+      /** Defaults to HTML; documents (sitemaps, robots.txt…) set their own. */
+      contentType?: string;
     }
-  | { kind: 'redirect'; status: 301 | 302 | 307 | 308; location: string; stamp: PageStamp }
-  | { kind: 'gone'; stamp: PageStamp };
+  | {
+      kind: 'redirect';
+      status: 301 | 302 | 307 | 308;
+      location: string;
+      /** Rule that produced it (hit counter); absent for built-in canonical redirects. */
+      redirectId?: number;
+      stamp: PageStamp;
+    }
+  | { kind: 'gone'; redirectId?: number; stamp: PageStamp };
 
 const WORDS_PER_MINUTE = 230;
 const SEARCH_LIMIT = 20;
@@ -67,7 +82,10 @@ const parse = <T>(s: string | null | undefined, fallback: T): T => {
   }
 };
 
-function contentHandles(env: Env, shard: string): { db: D1Handle; control: D1Handle; shared: boolean } {
+export function contentHandles(
+  env: Env,
+  shard: string,
+): { db: D1Handle; control: D1Handle; shared: boolean } {
   const control = env.DB.withSession('first-primary');
   if (shard === 'DB') return { db: control, control, shared: true };
   const b = (env as unknown as Record<string, D1Database | undefined>)[shard];
@@ -84,6 +102,17 @@ export function ftsQuery(siteId: number, q: string): string | null {
     .slice(0, 8);
   if (!tokens.length) return null;
   return `scope:s${siteId} AND {title body}:(${tokens.map((t) => `"${t}"*`).join(' AND ')})`;
+}
+
+/** A site's regex rules, cached per isolate until the redirect set changes (config version). */
+const regexCache = new IsolateCache<RedirectRule[]>(10 * 60_000, 200);
+async function regexRules(db: D1Handle, siteId: number, cfg: number): Promise<RedirectRule[]> {
+  const key = `${siteId}:${cfg}`;
+  const hit = regexCache.get(key);
+  if (hit) return hit;
+  const { results } = await redirectRuntimeDal(db, siteId).regexRules().all<RedirectRule>();
+  regexCache.set(key, results);
+  return results;
 }
 
 export async function renderPath(
@@ -124,12 +153,8 @@ export async function renderPath(
   const dbv: SiteVersions = versionStore.observe(site.id, parseVersionsRow(versionsRow));
   const post = lookup ? (r1[i++]?.results[0] as SingleRow | undefined) : undefined;
   const term = lookup ? (r1[i++]?.results[0] as TermRow | undefined) : undefined;
-  const exact = lookup
-    ? (r1[i++]?.results[0] as { target: string | null; status: number } | undefined)
-    : undefined;
-  const prefix = lookup
-    ? (r1[i++]?.results[0] as { source: string; target: string | null; status: number } | undefined)
-    : undefined;
+  const exact = lookup ? (r1[i++]?.results[0] as RedirectRule | undefined) : undefined;
+  const prefix = lookup ? (r1[i++]?.results[0] as RedirectRule | undefined) : undefined;
 
   const loaded = await loadSiteTheme(db, site, dbv.gen, env);
   const st = draft ? draft(loaded) : loaded;
@@ -178,20 +203,18 @@ export async function renderPath(
   }
 
   if (page > MAX_PAGE) route = { r: '404' };
-  if (route.r === '404' && page === 1) {
-    if (exact) {
-      if (exact.status === 410 || !exact.target) return { kind: 'gone', stamp: stampOf() };
-      return { kind: 'redirect', status: exact.status as 301, location: exact.target, stamp: stampOf() };
-    }
-    if (prefix?.target) {
-      if (prefix.status === 410) return { kind: 'gone', stamp: stampOf() };
+  if (route.r === '404' && page === 1 && path !== '/search') {
+    const regex = exact || prefix ? [] : await regexRules(db, site.id, dbv.cfg);
+    const hit = matchRedirect(path, exact, prefix, regex);
+    if (hit?.status === 410) return { kind: 'gone', redirectId: hit.id, stamp: stampOf() };
+    if (hit?.location)
       return {
         kind: 'redirect',
-        status: prefix.status as 301,
-        location: prefix.target + path.slice(prefix.source.length),
+        status: hit.status,
+        location: hit.location,
+        redirectId: hit.id,
         stamp: stampOf(),
       };
-    }
   }
 
   // ── (2) details + listings in one batch ──
@@ -214,8 +237,9 @@ export async function renderPath(
   if (route.r === 'single') {
     const row = route.row;
     add('terms', q.postTerms(row.id));
-    add('layout', q.layoutMeta(row.id));
+    add('special', q.specialMeta(row.id));
     add('seo', q.seo('post', row.id));
+    if (row.translationGroup) add('translations', q.translations(row.translationGroup));
     if (row.parentId) add('ancestors', q.ancestors(row.parentId));
     add('prev', q.neighbour(row.type, row.publishedAt, row.id, 'prev'));
     add('next', q.neighbour(row.type, row.publishedAt, row.id, 'next'));
@@ -273,26 +297,29 @@ export async function renderPath(
 
   // ── context ──
   let ctx: PageContext;
-  let seo:
-    | { title: string | null; description: string | null; canonical: string | null; robots: string | null }
-    | undefined;
-  let titleBase = site.name;
-  let ogImage: string | null = null;
+  let sp: SeoPage;
   let storable = true;
   const rowCount = (name: string) => (rows<{ n: number }>(name)[0]?.n ?? 0) as number;
+  const seoRow = () => rows<SeoRow>('seo')[0] ?? null;
+  const tagline = st.theme.site.identity.tagline;
+  const home = { name: 'Home', url: '/' };
+  const listing = (posts: PostCard[]) => posts.map((x) => ({ url: x.url, name: x.title }));
 
   switch (route.r) {
     case 'single': {
       const row = route.row;
       const terms = rows<{ id: number; taxonomy: string; name: string; path: string }>('terms');
-      seo = rows<typeof seo & object>('seo')[0];
-      const primaryId = (rows<{ primaryTermId: number | null }>('seo')[0]?.primaryTermId ?? null) as
-        | number
-        | null;
+      const seoR = seoRow();
+      const primaryId = seoR?.primaryTermId ?? null;
       const termLinks: TermLink[] = terms.map((t) => ({ id: t.id, name: t.name, url: t.path }));
       const cats = terms.filter((t) => t.taxonomy === 'category');
       const primary = cats.find((t) => t.id === primaryId) ?? cats[0] ?? null;
-      const overrides = parse<PostOverrides>(rows<{ v: string }>('layout')[0]?.v, {});
+      const special = new Map(rows<{ k: string; v: string | null }>('special').map((m) => [m.k, m.v]));
+      const overrides = parse<PostOverrides>(special.get('_mp_layout'), {});
+      const struct = parse<{
+        faq?: Array<{ q: string; a: string }>;
+        videos?: Array<{ provider: 'youtube' | 'vimeo'; id: string; title: string }>;
+      }>(special.get('_mp_struct'), {});
       const nb = (name: string): PostCard | null => {
         const n = rows<{ id: number; title: string; path: string }>(name)[0];
         return n
@@ -311,7 +338,7 @@ export async function renderPath(
             }
           : null;
       };
-      const sp: SinglePost = {
+      const single: SinglePost = {
         ...card(row),
         html: row.contentHtml ?? '',
         headings: headingsOf(row.contentHtml ?? ''),
@@ -323,32 +350,74 @@ export async function renderPath(
         overrides: typeof overrides === 'object' && overrides ? overrides : {},
         terms: termLinks,
       };
-      if (row.authorBio && sp.author) sp.author.bio = row.authorBio;
-      ctx = { kind: 'single', post: sp, isFront: route.isFront, prev: nb('prev'), next: nb('next') };
-      titleBase = route.isFront ? site.name : `${row.title} – ${site.name}`;
-      ogImage = sp.image?.src ?? null;
+      if (row.authorBio && single.author) single.author.bio = row.authorBio;
+      ctx = { kind: 'single', post: single, isFront: route.isFront, prev: nb('prev'), next: nb('next') };
+      const crumbs = [home];
+      if (!route.isFront) {
+        if (row.type === 'post' && primary) crumbs.push({ name: primary.name, url: primary.path });
+        for (const a of single.ancestors) crumbs.push({ name: a.title, url: a.url });
+        crumbs.push({ name: seoR?.breadcrumbTitle || row.title, url: row.path });
+      }
+      sp = {
+        kind: route.isFront ? 'home' : 'single',
+        path,
+        page: 1,
+        pages: 1,
+        name: row.title,
+        template: route.isFront ? 'home' : 'single',
+        postType: row.type,
+        row: seoR,
+        fallbackDescription: route.isFront
+          ? single.excerpt || tagline || `${site.name}.`
+          : single.excerpt || `${row.title} – ${site.name}`,
+        image: imageOf(row),
+        lang: row.locale ?? site.locale,
+        publishedAt: row.publishedAt,
+        modifiedAt: row.updatedAt,
+        breadcrumbs: crumbs,
+        translations: rows<{ locale: string | null; path: string }>('translations'),
+        article: {
+          author: single.author
+            ? { name: single.author.name, url: single.author.url, description: row.authorBio }
+            : null,
+          section: primary?.name ?? null,
+          tags: terms.filter((t) => t.taxonomy !== 'category').map((t) => t.name),
+          wordCount: row.wordCount,
+        },
+        faq: struct.faq,
+        videos: struct.videos,
+      };
+      if (route.isFront) {
+        // A static front page is still the site's home: page-like schema unless the editor chose one.
+        sp.kind = 'single';
+        sp.template = 'home';
+      }
       break;
     }
     case 'home': {
       deps.add('type:post');
       const list = rows<CardRow>('list').map(card);
-      ctx = {
+      const pg = paging(rowCount('count'), route.isFront ? '/' : listPath);
+      ctx = { kind: 'home', posts: list, paging: pg, isFront: route.isFront, title: route.title };
+      sp = {
         kind: 'home',
-        posts: list,
-        paging: paging(rowCount('count'), route.isFront ? '/' : listPath),
-        isFront: route.isFront,
-        title: route.title,
+        path,
+        page,
+        pages: pg.totalPages,
+        name: route.title,
+        template: route.isFront ? 'home' : 'archive',
+        row: seoRow(),
+        fallbackDescription: fallbackDescription(ctx, site.name, tagline, page),
+        image: null,
+        lang: site.locale,
+        breadcrumbs: route.isFront ? [home] : [home, { name: route.title, url: listPath }],
+        items: listing(list),
       };
-      seo = rows<typeof seo & object>('seo')[0];
-      titleBase = route.isFront
-        ? st.theme.site.identity.tagline
-          ? `${site.name} – ${st.theme.site.identity.tagline}`
-          : site.name
-        : `${route.title} – ${site.name}`;
       break;
     }
     case 'term': {
       deps.add(`term:${route.term.id}`);
+      const list = rows<CardRow>('list').map(card);
       ctx = {
         kind: 'archive',
         archive: {
@@ -357,33 +426,75 @@ export async function renderPath(
           description: route.term.description ?? '',
           termId: route.term.id,
         },
-        posts: rows<CardRow>('list').map(card),
+        posts: list,
         paging: paging(route.term.postCount, listPath),
       };
-      seo = rows<typeof seo & object>('seo')[0];
-      titleBase = `${route.term.name} – ${site.name}`;
+      sp = {
+        kind: 'archive',
+        path,
+        page,
+        pages: ctx.paging.totalPages,
+        name: route.term.name,
+        template: 'archive',
+        taxonomy: route.term.taxonomy,
+        row: seoRow(),
+        fallbackDescription: fallbackDescription(ctx, site.name, tagline, page),
+        image: null,
+        lang: site.locale,
+        breadcrumbs: [home, { name: route.term.name, url: listPath }],
+        items: listing(list),
+      };
       break;
     }
-    case 'type':
+    case 'type': {
       deps.add(`type:${route.type}`);
+      const list = rows<CardRow>('list').map(card);
       ctx = {
         kind: 'archive',
         archive: { by: 'type', title: route.label, description: '', type: route.type },
-        posts: rows<CardRow>('list').map(card),
+        posts: list,
         paging: paging(rowCount('count'), listPath),
       };
-      titleBase = `${route.label} – ${site.name}`;
+      sp = {
+        kind: 'archive',
+        path,
+        page,
+        pages: ctx.paging.totalPages,
+        name: route.label,
+        template: 'archive',
+        postType: route.type,
+        fallbackDescription: fallbackDescription(ctx, site.name, tagline, page),
+        image: null,
+        lang: site.locale,
+        breadcrumbs: [home, { name: route.label, url: listPath }],
+        items: listing(list),
+      };
       break;
-    case 'author':
+    }
+    case 'author': {
       deps.add('type:post');
+      const a = authorRow!;
       ctx = {
         kind: 'archive',
-        archive: { by: 'author', title: authorRow!.name, description: authorRow!.bio ?? '' },
+        archive: { by: 'author', title: a.name, description: a.bio ?? '' },
         posts: rows<CardRow>('list').map(card),
         paging: paging(rowCount('count'), listPath),
       };
-      titleBase = `${authorRow!.name} – ${site.name}`;
+      sp = {
+        kind: 'author',
+        path,
+        page,
+        pages: ctx.paging.totalPages,
+        name: a.name,
+        template: 'archive',
+        fallbackDescription: fallbackDescription(ctx, site.name, tagline, page),
+        image: null,
+        lang: site.locale,
+        breadcrumbs: [home, { name: a.name, url: listPath }],
+        person: { name: a.name, url: origin + listPath, description: a.bio },
+      };
       break;
+    }
     case 'search':
       storable = false;
       ctx = {
@@ -392,7 +503,19 @@ export async function renderPath(
         posts: rows<CardRow>('list').map(card),
         paging: { page: 1, totalPages: 1, base: '/search' },
       };
-      titleBase = query ? `Search results for “${query}” – ${site.name}` : `Search – ${site.name}`;
+      sp = {
+        kind: 'search',
+        path,
+        page: 1,
+        pages: 1,
+        name: 'Search',
+        template: 'search',
+        query: query ?? '',
+        fallbackDescription: `Search ${site.name}.`,
+        image: null,
+        lang: site.locale,
+        breadcrumbs: [home, { name: 'Search', url: '/search' }],
+      };
       break;
     default:
       return notFound();
@@ -401,43 +524,45 @@ export async function renderPath(
   // Empty listing pages beyond the last page are 404s.
   if ((ctx.kind === 'home' || ctx.kind === 'archive') && page > ctx.paging.totalPages) return notFound();
 
-  return finish(ctx, {
-    title: seo?.title || titleBase,
-    description:
-      seo?.description || fallbackDescription(ctx, site.name, st.theme.site.identity.tagline, page),
-    canonical: seo?.canonical || origin + path,
-    robots: robotsOf(seo?.robots) ?? (ctx.kind === 'search' ? 'noindex, follow' : null),
-    ogImage,
-    storable,
-    status: 200,
-  });
+  return finish(ctx, { head: buildHead(seoSite(), sp), storable, status: 200 });
+
+  function seoSite(): SeoSite {
+    return {
+      origin,
+      name: site.name,
+      tagline,
+      locale: site.locale,
+      seo: st.seo,
+      logo: st.logoImage,
+      socialImage: st.socialImage,
+      sameAs: st.theme.site.identity.social.map((x) => x.url).filter((u) => /^https:\/\//.test(u)),
+      mediaBase: base,
+    };
+  }
+
+  function imageOf(r: CardRow): LdImage | null {
+    return shareImage({ key: r.mKey, w: r.mW, h: r.mH, alt: r.mAlt, variants: r.mVariants }, base);
+  }
 
   function notFound(): RenderResult | Promise<RenderResult> {
-    return finish(
-      { kind: '404' },
-      {
-        title: `Page not found – ${site.name}`,
-        description: '',
-        canonical: null,
-        robots: 'noindex',
-        ogImage: null,
-        storable: false,
-        status: 404,
-      },
-    );
+    const head = buildHead(seoSite(), {
+      kind: '404',
+      path,
+      page: 1,
+      pages: 1,
+      name: '',
+      template: 'notFound',
+      fallbackDescription: '',
+      image: null,
+      lang: site.locale,
+      breadcrumbs: [],
+    });
+    return finish({ kind: '404' }, { head, storable: false, status: 404 });
   }
 
   async function finish(
     ctx: PageContext,
-    o: {
-      title: string;
-      description: string;
-      canonical: string | null;
-      robots: string | null;
-      ogImage: string | null;
-      storable: boolean;
-      status: 200 | 404;
-    },
+    o: { head: HeadInfo; storable: boolean; status: 200 | 404 },
   ): Promise<RenderResult> {
     const theme = { ...st.theme, site: { ...st.theme.site, origin } };
     const layout = resolveLayout(theme, ctx);
@@ -471,13 +596,7 @@ export async function renderPath(
       ctx,
       data,
       path,
-      head: {
-        title: o.title,
-        description: o.description,
-        canonical: o.canonical,
-        robots: o.robots,
-        ogImage: o.ogImage,
-      },
+      head: o.head,
       inlineCss: css,
       speculation: spec,
     };
@@ -552,13 +671,4 @@ function termTree(rows: TermRow[]): TermLink[] {
   };
   walk(null, 0);
   return out;
-}
-
-function robotsOf(raw: string | null | undefined): string | null {
-  const r = parse<{ index?: boolean; follow?: boolean } | null>(raw, null);
-  if (!r) return null;
-  const parts = [r.index === false ? 'noindex' : null, r.follow === false ? 'nofollow' : null].filter(
-    Boolean,
-  );
-  return parts.length ? parts.join(', ') : null;
 }

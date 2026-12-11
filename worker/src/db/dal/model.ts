@@ -361,6 +361,10 @@ export function modelDal(d: D1Handle, siteId: number) {
             d
               .prepare("DELETE FROM redirects WHERE site_id = ? AND source = ? AND match = 'exact'")
               .bind(siteId, to),
+            // A path can be renamed away from more than once (A→B, new post at A, A→C): newest wins.
+            d
+              .prepare('DELETE FROM redirects WHERE site_id = ? AND source = ? AND match = ?')
+              .bind(siteId, from, match),
             d
               .prepare(
                 `INSERT INTO redirects (site_id, source, match, target, status, origin, created_by, created_at)

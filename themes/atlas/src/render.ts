@@ -27,7 +27,16 @@ import {
   singleDefaults,
   type Widget,
 } from './schema';
-import type { Needs, NeedsData, PageContext, Part, RenderInput, SinglePost, ThemeData } from './types';
+import type {
+  HeadInfo,
+  Needs,
+  NeedsData,
+  PageContext,
+  Part,
+  RenderInput,
+  SinglePost,
+  ThemeData,
+} from './types';
 
 export interface Resolved {
   facts: Set<string>;
@@ -313,14 +322,16 @@ export function renderPage(input: RenderInput, r: Resolved): string {
   const bodyCls = `ctx-${ctx.kind}${ctx.kind === 'single' ? ` type-${ctx.post.type}` : ''}${transparent ? ' has-transparent-header' : ''}`;
   const wrapCls = `wrap w-${r.width}${r.side !== 'none' ? ` sb-${r.side}` : ''}`;
 
-  return `<!doctype html>${html`<html lang="${theme.site.lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${h.title}</title>${
+  return `<!doctype html>${html`<html lang="${h.lang || theme.site.lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${h.title}</title>${
     h.description && html`<meta name="description" content="${h.description}">`
-  }${h.canonical && html`<link rel="canonical" href="${h.canonical}">`}${h.robots && html`<meta name="robots" content="${h.robots}">`}<link rel="stylesheet" href="${
-    theme.site.cssHref
-  }"><style>${raw(input.inlineCss)}</style><meta property="og:title" content="${h.title}"><meta property="og:site_name" content="${theme.site.name}">${
-    h.canonical && html`<meta property="og:url" content="${h.canonical}">`
-  }${h.ogImage && html`<meta property="og:image" content="${h.ogImage}">`}${
-    input.speculation && html`<script type="speculationrules">${raw(input.speculation)}</script>`
+  }${h.robots && html`<meta name="robots" content="${h.robots}">`}${h.canonical && html`<link rel="canonical" href="${h.canonical}">`}${
+    !!h.alternates?.length &&
+    h.alternates.map((a) => html`<link rel="alternate" hreflang="${a.hreflang}" href="${a.href}">`)
+  }<link rel="stylesheet" href="${theme.site.cssHref}"><style>${raw(input.inlineCss)}</style>${socialTags(h, theme.site.name)}${
+    !!h.verification?.length &&
+    h.verification.map((v) => html`<meta name="${v.name}" content="${v.content}">`)
+  }${input.speculation && html`<script type="speculationrules">${raw(input.speculation)}</script>`}${
+    h.jsonLd && html`<script type="application/ld+json">${raw(h.jsonLd)}</script>`
   }${theme.site.icon && html`<link rel="icon" href="${theme.site.icon}">`}</head><body class="${bodyCls}"><a class="skip" href="#main">Skip to content</a>${hook(r, 'before_header')}${hdr}${hook(
     r,
     'after_header',
@@ -328,6 +339,45 @@ export function renderPage(input: RenderInput, r: Resolved): string {
     r.sidebar &&
     html`<aside class="sidebar${r.sidebar.sticky ? ' sticky' : ''}" aria-label="Sidebar">${sidebar}</aside>`
   }</div>${hook(r, 'before_footer')}${ftr}${pop}</body></html>`}`;
+}
+
+/** Open Graph + X card meta. Without explicit og data, a minimal website card from the head. */
+function socialTags(h: HeadInfo, siteName: string): Raw {
+  const og = h.og ?? {
+    type: 'website' as const,
+    title: h.title,
+    description: h.description,
+    url: h.canonical,
+    locale: '',
+    image: null,
+  };
+  const meta = (p: string, c: string | number | null | undefined) =>
+    c === null || c === undefined || c === '' ? null : html`<meta property="${p}" content="${String(c)}">`;
+  const name = (n: string, c: string | null | undefined) =>
+    c ? html`<meta name="${n}" content="${c}">` : null;
+  const tw = h.twitter;
+  return html`${meta('og:type', og.type)}${meta('og:title', og.title)}${meta('og:description', og.description)}${meta(
+    'og:url',
+    og.url,
+  )}${meta('og:site_name', siteName)}${meta('og:locale', og.locale)}${
+    og.image &&
+    html`${meta('og:image', og.image.url)}${meta('og:image:width', og.image.width)}${meta(
+      'og:image:height',
+      og.image.height,
+    )}${meta('og:image:alt', og.image.alt)}`
+  }${
+    og.article &&
+    html`${meta('article:published_time', og.article.publishedTime)}${meta(
+      'article:modified_time',
+      og.article.modifiedTime,
+    )}${meta('article:section', og.article.section)}${og.article.tags.map((t) => meta('article:tag', t))}`
+  }${
+    tw &&
+    html`${name('twitter:card', tw.card)}${name('twitter:site', tw.site)}${name('twitter:title', tw.title)}${name(
+      'twitter:description',
+      tw.description,
+    )}${name('twitter:image', tw.image)}${name('twitter:image:alt', tw.imageAlt)}`
+  }`;
 }
 
 export type { NeedsData };

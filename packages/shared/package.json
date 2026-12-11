@@ -11,7 +11,8 @@
     "./publish": "./src/publish/index.ts",
     "./auth": "./src/auth/index.ts",
     "./content": "./src/content/index.ts",
-    "./media": "./src/media/index.ts"
+    "./media": "./src/media/index.ts",
+    "./seo": "./src/seo/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

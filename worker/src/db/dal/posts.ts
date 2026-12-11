@@ -153,7 +153,7 @@ export function postsDal(d: D1Handle, siteId: number) {
       d
         .prepare(
           `SELECT title, description, focus_keywords AS focusKeywords, canonical, robots, schema_type AS schemaType,
-                  cornerstone, primary_term_id AS primaryTermId, analysis
+                  cornerstone, primary_term_id AS primaryTermId, analysis, og, twitter, breadcrumb_title AS breadcrumbTitle
            FROM seo_meta WHERE site_id = ? AND object_type = 'post' AND object_id = ?`,
         )
         .bind(siteId, postId)
@@ -454,27 +454,51 @@ export function postsDal(d: D1Handle, siteId: number) {
       d
         .prepare(
           `INSERT INTO seo_meta (site_id, object_type, object_id, title, description, focus_keywords, canonical, robots,
-             schema_type, cornerstone, primary_term_id, analysis, updated_at)
-           SELECT site_id, 'post', id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM posts WHERE site_id = ? AND id = ${idSql(ref)}
+             schema_type, cornerstone, primary_term_id, analysis, og, twitter, breadcrumb_title, updated_at)
+           SELECT site_id, 'post', id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM posts WHERE site_id = ? AND id = ${idSql(ref)}
            ON CONFLICT (site_id, object_type, object_id) DO UPDATE SET title = excluded.title,
              description = excluded.description, focus_keywords = excluded.focus_keywords,
              canonical = excluded.canonical, robots = excluded.robots, schema_type = excluded.schema_type,
              cornerstone = excluded.cornerstone, primary_term_id = excluded.primary_term_id,
-             analysis = excluded.analysis, updated_at = excluded.updated_at`,
+             analysis = excluded.analysis, og = excluded.og, twitter = excluded.twitter,
+             breadcrumb_title = excluded.breadcrumb_title, updated_at = excluded.updated_at`,
         )
         .bind(
-          s.title ?? null,
-          s.description ?? null,
-          s.focusKeywords ? JSON.stringify(s.focusKeywords) : null,
+          s.title || null,
+          s.description || null,
+          s.focusKeywords?.length ? JSON.stringify(s.focusKeywords) : null,
           s.canonical ?? null,
           s.robots ? JSON.stringify(s.robots) : null,
           s.schemaType ?? null,
           s.cornerstone ? 1 : 0,
           s.primaryTermId ?? null,
           s.analysis ? JSON.stringify(s.analysis) : null,
+          socialJson(s.og),
+          socialJson(s.twitter),
+          s.breadcrumbTitle || null,
           now,
           siteId,
         ),
+
+    /**
+     * Structured facts from the content walk (FAQ pairs, video embeds, images) kept for JSON-LD and
+     * image sitemaps, so the render path never re-walks the document. Underscore keys survive
+     * replaceMeta.
+     */
+    setStructured: (ref: PostRef, value: string | null) =>
+      value
+        ? d
+            .prepare(
+              `INSERT INTO post_meta (site_id, post_id, meta_key, meta_value)
+               SELECT site_id, id, '_mp_struct', ? FROM posts WHERE site_id = ? AND id = ${idSql(ref)}
+               ON CONFLICT (site_id, post_id, meta_key) DO UPDATE SET meta_value = excluded.meta_value`,
+            )
+            .bind(value, siteId)
+        : d
+            .prepare(
+              `DELETE FROM post_meta WHERE site_id = ? AND post_id = ${idSql(ref)} AND meta_key = '_mp_struct'`,
+            )
+            .bind(siteId),
 
     /**
      * Full-text row (published posts only). The `scope` column carries "s<site> t<type>" tokens so every
@@ -653,3 +677,13 @@ function rowValues(r: PostRowInput): unknown[] {
 }
 
 export type PostsDal = ReturnType<typeof postsDal>;
+
+function socialJson(o: SeoInput['og'] | SeoInput['twitter']): string | null {
+  if (!o) return null;
+  const v = {
+    title: o.title || undefined,
+    description: o.description || undefined,
+    imageId: (o as SeoInput['og'])?.imageId ?? undefined,
+  };
+  return v.title || v.description || v.imageId ? JSON.stringify(v) : null;
+}

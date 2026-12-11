@@ -237,7 +237,10 @@ describe('public pipeline', () => {
     expect((await get('/_mp/anything')).res.status).toBe(404);
     const robots = await get('/robots.txt');
     expect(robots.res.status).toBe(200);
-    expect(robots.body).toBe('User-agent: *\nAllow: /\nDisallow: /search\nDisallow: /admin\n');
+    expect(robots.body).toMatch(
+      /^User-agent: \*\nAllow: \/\nDisallow: \/search\nDisallow: \/_mp\/\n\nSitemap: https?:\/\/[^/]+\/sitemap\.xml\n$/,
+    );
+    expect(robots.res.headers.get('content-type')).toBe('text/plain; charset=utf-8');
   });
 
   it('old URLs redirect after a slug change; trashed posts 404', async () => {
