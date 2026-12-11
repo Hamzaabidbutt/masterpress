@@ -184,6 +184,8 @@ export interface HeadInfo {
   twitter?: TwitterCard | null;
   /** hreflang alternates, x-default included when there is one. */
   alternates?: Array<{ hreflang: string; href: string }>;
+  /** Feed discovery links (RSS). */
+  feeds?: Array<{ title: string; href: string }>;
   /** Search console verification tags (name → content). */
   verification?: Array<{ name: string; content: string }>;
   /** Serialized JSON-LD graph, already safe inside a script element. */

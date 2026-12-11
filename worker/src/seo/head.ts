@@ -246,6 +246,17 @@ export function buildHead(site: SeoSite, p: SeoPage): HeadInfo {
     if (def) alternates.push({ hreflang: 'x-default', href: o + def.path });
   }
 
+  // ── feed discovery: the site feed everywhere, plus this archive's own feed ──
+  const feeds: NonNullable<HeadInfo['feeds']> = [];
+  if (s.feeds.enabled) {
+    feeds.push({ title: `${site.name} » Feed`, href: `${o}/feed` });
+    if ((p.kind === 'archive' || p.kind === 'author') && p.path !== '/')
+      feeds.push({
+        title: `${site.name} » ${p.name} Feed`,
+        href: `${o}${p.path.replace(/\/page\/\d+$/, '')}/feed`,
+      });
+  }
+
   // ── verification (home page only, where the consoles look) ──
   const verification: NonNullable<HeadInfo['verification']> = [];
   if (p.path === '/') {
@@ -305,6 +316,7 @@ export function buildHead(site: SeoSite, p: SeoPage): HeadInfo {
     og,
     twitter,
     alternates,
+    feeds,
     verification,
     jsonLd: serializeGraph(graph),
     lang: p.lang !== site.locale ? p.lang : null,

@@ -6,10 +6,21 @@
 
 import { versionStore } from '../core/version-store';
 import { DepTracker, type PageStamp, parseVersionsRow, type SiteVersions } from '../core/versions';
+import { type FeedRow, feedDal } from '../db/dal/feeds';
+import type { D1Handle } from '../db/dal/model';
 import { publicDal } from '../db/dal/public';
 import { SITEMAP_CHUNK, type SitemapPostRow, sitemapDal } from '../db/dal/seo';
 import type { Env } from '../env';
 import { mediaBase } from '../lib/media-url';
+import {
+  absolutizeHtml,
+  FEED_TYPES,
+  type FeedFormat,
+  type FeedItem,
+  feedPath,
+  parseFeedPath,
+  renderFeed,
+} from '../public/feeds';
 import { strongEtag } from '../public/http';
 import { contentHandles, type RenderResult, type RenderSite } from '../public/render';
 import { loadSiteTheme, type SiteTheme } from '../public/theme-data';
@@ -33,7 +44,8 @@ export function isDocumentPath(path: string): boolean {
     path === '/robots.txt' ||
     path === '/llms.txt' ||
     /^\/[a-f0-9]{32}\.txt$/.test(path) ||
-    parseSitemapPath(path) !== null
+    parseSitemapPath(path) !== null ||
+    parseFeedPath(path) !== null
   );
 }
 
@@ -120,6 +132,15 @@ export async function renderDocument(
       }
     });
     return done(out, 'text/markdown; charset=utf-8');
+  }
+
+  // ── feeds ──
+  const feed = parseFeedPath(path);
+  if (feed) {
+    const body = seo.feeds.enabled
+      ? await feedBody(db, site, st, origin, feed.base, feed.format, deps, env)
+      : null;
+    return done(body, FEED_TYPES[feed.format]);
   }
 
   // ── sitemaps ──
@@ -221,6 +242,105 @@ export async function renderDocument(
       false,
     ),
     XML,
+  );
+}
+
+/** One feed: resolve what `base` names (site, term, author, post-type archive), then load and build. */
+async function feedBody(
+  db: D1Handle,
+  site: RenderSite,
+  st: SiteTheme,
+  origin: string,
+  base: string,
+  format: FeedFormat,
+  deps: DepTracker,
+  env: Env,
+): Promise<string | null> {
+  const { items: limit, fullText } = st.seo.feeds;
+  const f = feedDal(db, site.id);
+  const q = publicDal(db, site.id);
+  const tagline = st.theme.site.identity.tagline;
+  let title = site.name;
+  let description = tagline;
+  let rows: FeedRow[];
+  const publicType = (t: string) => st.types.some((x) => x.name === t && x.public);
+
+  if (base === '') {
+    if (!publicType('post')) return null;
+    deps.add('type:post');
+    rows = (await f.byType('post', limit, fullText).all<FeedRow>()).results;
+  } else if (base.startsWith('/author/')) {
+    const author = await q
+      .authorBySlug(base.slice('/author/'.length))
+      .first<{ userId: number; name: string; bio: string | null }>();
+    if (!author || !publicType('post')) return null;
+    deps.add('type:post');
+    title = `${site.name} » ${author.name}`;
+    description = author.bio ?? '';
+    rows = (await f.byAuthor(author.userId, limit, fullText).all<FeedRow>()).results;
+  } else {
+    const type = st.types.find(
+      (t) => t.base && `/${t.base}` === base && t.hasArchive && t.public && t.name !== 'page',
+    );
+    if (type) {
+      deps.add(`type:${type.name}`);
+      title = `${site.name} » ${type.label}`;
+      rows = (await f.byType(type.name, limit, fullText).all<FeedRow>()).results;
+    } else {
+      const term = await q
+        .termByPath(base)
+        .first<{ id: number; taxonomy: string; name: string; description: string | null }>();
+      if (!term || !st.taxonomies.some((t) => t.name === term.taxonomy && t.public)) return null;
+      deps.add(`term:${term.id}`);
+      deps.add(`tax:${term.taxonomy}`);
+      title = `${site.name} » ${term.name}`;
+      description = term.description ?? '';
+      rows = (await f.byTerm(term.id, limit, fullText).all<FeedRow>()).results;
+    }
+  }
+
+  const media = mediaBase(env);
+  const items: FeedItem[] = rows.map((r) => {
+    let categories: string[] = [];
+    try {
+      categories = r.terms ? (JSON.parse(r.terms) as string[]).filter(Boolean) : [];
+    } catch {
+      categories = [];
+    }
+    const summary = oneLine(r.excerpt || r.lead || '').slice(0, 300);
+    return {
+      id: r.id,
+      title: r.title,
+      url: absoluteLoc(origin, r.path),
+      summary,
+      html: fullText && r.html ? absolutizeHtml(r.html, origin) : null,
+      published: r.publishedAt,
+      updated: r.updatedAt,
+      author: r.authorName
+        ? { name: r.authorName, url: r.authorSlug ? `${origin}/author/${r.authorSlug}` : null }
+        : null,
+      categories,
+      image: r.mKey ? absolute(origin, media + r.mKey) : null,
+    };
+  });
+  const link = base ? absoluteLoc(origin, base) : `${origin}/`;
+  return renderFeed(
+    format,
+    {
+      title,
+      description,
+      link,
+      self: absoluteLoc(origin, feedPath(base, format)),
+      lang: site.locale,
+      updated:
+        items.reduce((m, i) => Math.max(m, i.updated, i.published), 0) || Math.floor(Date.now() / 1000),
+      alternates: {
+        rss: absoluteLoc(origin, feedPath(base, 'rss')),
+        atom: absoluteLoc(origin, feedPath(base, 'atom')),
+        json: absoluteLoc(origin, feedPath(base, 'json')),
+      },
+    },
+    items,
   );
 }
 

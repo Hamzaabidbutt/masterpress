@@ -11,6 +11,7 @@ import { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 import { SQL_SITE_BY_HOST, SQL_SITE_BY_ID } from '../../worker/src/core/site';
 import { SQL_VERSIONS } from '../../worker/src/core/version-store';
+import { FEED_SQL } from '../../worker/src/db/dal/feeds';
 import { CRON_INDEX_ALLOWLIST } from '../../worker/src/db/rules';
 import { schema } from '../../worker/src/db/schema';
 
@@ -125,6 +126,9 @@ describe('query plans', () => {
       [1, 2],
     ],
     ['post terms', 'SELECT term_id FROM post_terms WHERE site_id = ? AND post_id = ?', [1, 2]],
+    ['feed by type', FEED_SQL.byType, [1, 1, 'post', 20]],
+    ['feed by term', FEED_SQL.byTerm, [1, 1, 2, 20]],
+    ['feed by author', FEED_SQL.byAuthor, [1, 1, 2, 20]],
     [
       'scheduled (cron)',
       "SELECT site_id, id FROM posts WHERE status = 'scheduled' AND scheduled_for <= ? ORDER BY scheduled_for LIMIT 50",

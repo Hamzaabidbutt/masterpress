@@ -327,6 +327,11 @@ export function renderPage(input: RenderInput, r: Resolved): string {
   }${h.robots && html`<meta name="robots" content="${h.robots}">`}${h.canonical && html`<link rel="canonical" href="${h.canonical}">`}${
     !!h.alternates?.length &&
     h.alternates.map((a) => html`<link rel="alternate" hreflang="${a.hreflang}" href="${a.href}">`)
+  }${
+    !!h.feeds?.length &&
+    h.feeds.map(
+      (f) => html`<link rel="alternate" type="application/rss+xml" title="${f.title}" href="${f.href}">`,
+    )
   }<link rel="stylesheet" href="${theme.site.cssHref}"><style>${raw(input.inlineCss)}</style>${socialTags(h, theme.site.name)}${
     !!h.verification?.length &&
     h.verification.map((v) => html`<meta name="${v.name}" content="${v.content}">`)

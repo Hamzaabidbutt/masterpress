@@ -368,6 +368,51 @@ export default function SeoSettings() {
             <label className="flex items-center gap-2 text-sm">
               <input
                 type="checkbox"
+                checked={v.feeds.enabled}
+                onChange={(e) => patch('feeds', { enabled: e.target.checked })}
+              />
+              Feeds (RSS, Atom and JSON Feed for the site, categories, tags and authors)
+              {origin && v.feeds.enabled && (
+                <a
+                  className="text-blue-700 underline"
+                  href={`${origin}/feed`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  /feed
+                </a>
+              )}
+            </label>
+            {v.feeds.enabled && (
+              <div className="flex flex-wrap items-end gap-4 pl-6">
+                <Field label="Items per feed" id="feed-items">
+                  <Input
+                    id="feed-items"
+                    type="number"
+                    min={1}
+                    max={50}
+                    className="w-24"
+                    value={v.feeds.items}
+                    onChange={(e) =>
+                      patch('feeds', { items: Math.min(50, Math.max(1, Number(e.target.value) || 1)) })
+                    }
+                  />
+                </Field>
+                <label className="flex items-center gap-2 pb-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={v.feeds.fullText}
+                    onChange={(e) => patch('feeds', { fullText: e.target.checked })}
+                  />
+                  Full text (otherwise a summary)
+                </label>
+              </div>
+            )}
+          </div>
+          <div className="space-y-2">
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
                 checked={v.llms.enabled}
                 onChange={(e) => patch('llms', { enabled: e.target.checked })}
               />

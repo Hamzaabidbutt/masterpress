@@ -1,0 +1,214 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Atom Syndication Format, RFC 4287 Appendix B (RELAX NG), transcribed into the XML syntax by hand
+  because the compact-syntax converter is not available offline.
+
+  It is a strict subset of the RFC schema: extension elements, undefined attributes, xhtml text
+  constructs and out-of-line / non-text content are left out (masterPress emits none of them), so a
+  document valid here is valid against the full RFC schema. The RFC's Schematron rules that RELAX NG
+  cannot express (feed or entry author, entry content-or-alternate-link) are checked in the tests.
+-->
+<grammar xmlns="http://relaxng.org/ns/structure/1.0"
+         xmlns:a="http://www.w3.org/2005/Atom"
+         ns="http://www.w3.org/2005/Atom"
+         datatypeLibrary="http://www.w3.org/2001/XMLSchema-datatypes">
+
+  <start>
+    <choice>
+      <ref name="atomFeed"/>
+      <ref name="atomEntry"/>
+    </choice>
+  </start>
+
+  <!-- Common attributes: xml:base, xml:lang -->
+  <define name="atomCommonAttributes">
+    <optional>
+      <attribute name="xml:base" ns="http://www.w3.org/XML/1998/namespace"><ref name="atomUri"/></attribute>
+    </optional>
+    <optional>
+      <attribute name="xml:lang" ns="http://www.w3.org/XML/1998/namespace"><ref name="atomLanguageTag"/></attribute>
+    </optional>
+  </define>
+
+  <!-- Text constructs (plain text / escaped html) -->
+  <define name="atomTextConstruct">
+    <ref name="atomCommonAttributes"/>
+    <optional>
+      <attribute name="type" ns="">
+        <choice><value>text</value><value>html</value></choice>
+      </attribute>
+    </optional>
+    <text/>
+  </define>
+
+  <!-- Person construct -->
+  <define name="atomPersonConstruct">
+    <ref name="atomCommonAttributes"/>
+    <interleave>
+      <element name="name"><text/></element>
+      <optional><element name="uri"><ref name="atomUri"/></element></optional>
+      <optional><element name="email"><ref name="atomEmailAddress"/></element></optional>
+    </interleave>
+  </define>
+
+  <!-- Date construct: xsd:dateTime -->
+  <define name="atomDateConstruct">
+    <ref name="atomCommonAttributes"/>
+    <data type="dateTime"/>
+  </define>
+
+  <define name="atomFeed">
+    <element name="feed">
+      <ref name="atomCommonAttributes"/>
+      <interleave>
+        <zeroOrMore><ref name="atomAuthor"/></zeroOrMore>
+        <zeroOrMore><ref name="atomCategory"/></zeroOrMore>
+        <zeroOrMore><ref name="atomContributor"/></zeroOrMore>
+        <optional><ref name="atomGenerator"/></optional>
+        <optional><ref name="atomIcon"/></optional>
+        <ref name="atomId"/>
+        <zeroOrMore><ref name="atomLink"/></zeroOrMore>
+        <optional><ref name="atomLogo"/></optional>
+        <optional><ref name="atomRights"/></optional>
+        <optional><ref name="atomSubtitle"/></optional>
+        <ref name="atomTitle"/>
+        <ref name="atomUpdated"/>
+      </interleave>
+      <zeroOrMore><ref name="atomEntry"/></zeroOrMore>
+    </element>
+  </define>
+
+  <define name="atomEntry">
+    <element name="entry">
+      <ref name="atomCommonAttributes"/>
+      <interleave>
+        <zeroOrMore><ref name="atomAuthor"/></zeroOrMore>
+        <zeroOrMore><ref name="atomCategory"/></zeroOrMore>
+        <optional><ref name="atomContent"/></optional>
+        <zeroOrMore><ref name="atomContributor"/></zeroOrMore>
+        <ref name="atomId"/>
+        <zeroOrMore><ref name="atomLink"/></zeroOrMore>
+        <optional><ref name="atomPublished"/></optional>
+        <optional><ref name="atomRights"/></optional>
+        <optional><ref name="atomSummary"/></optional>
+        <ref name="atomTitle"/>
+        <ref name="atomUpdated"/>
+      </interleave>
+    </element>
+  </define>
+
+  <!-- Inline text / html content -->
+  <define name="atomContent">
+    <element name="content">
+      <ref name="atomCommonAttributes"/>
+      <optional>
+        <attribute name="type" ns="">
+          <choice><value>text</value><value>html</value></choice>
+        </attribute>
+      </optional>
+      <text/>
+    </element>
+  </define>
+
+  <define name="atomAuthor">
+    <element name="author"><ref name="atomPersonConstruct"/></element>
+  </define>
+
+  <define name="atomCategory">
+    <element name="category">
+      <ref name="atomCommonAttributes"/>
+      <attribute name="term" ns=""><text/></attribute>
+      <optional><attribute name="scheme" ns=""><ref name="atomUri"/></attribute></optional>
+      <optional><attribute name="label" ns=""><text/></attribute></optional>
+      <empty/>
+    </element>
+  </define>
+
+  <define name="atomContributor">
+    <element name="contributor"><ref name="atomPersonConstruct"/></element>
+  </define>
+
+  <define name="atomGenerator">
+    <element name="generator">
+      <ref name="atomCommonAttributes"/>
+      <optional><attribute name="uri" ns=""><ref name="atomUri"/></attribute></optional>
+      <optional><attribute name="version" ns=""><text/></attribute></optional>
+      <text/>
+    </element>
+  </define>
+
+  <define name="atomIcon">
+    <element name="icon"><ref name="atomCommonAttributes"/><ref name="atomUri"/></element>
+  </define>
+
+  <define name="atomId">
+    <element name="id"><ref name="atomCommonAttributes"/><ref name="atomUri"/></element>
+  </define>
+
+  <define name="atomLogo">
+    <element name="logo"><ref name="atomCommonAttributes"/><ref name="atomUri"/></element>
+  </define>
+
+  <define name="atomLink">
+    <element name="link">
+      <ref name="atomCommonAttributes"/>
+      <attribute name="href" ns=""><ref name="atomUri"/></attribute>
+      <optional>
+        <attribute name="rel" ns="">
+          <choice><ref name="atomNCName"/><ref name="atomUri"/></choice>
+        </attribute>
+      </optional>
+      <optional><attribute name="type" ns=""><ref name="atomMediaType"/></attribute></optional>
+      <optional><attribute name="hreflang" ns=""><ref name="atomLanguageTag"/></attribute></optional>
+      <optional><attribute name="title" ns=""><text/></attribute></optional>
+      <optional><attribute name="length" ns=""><text/></attribute></optional>
+      <empty/>
+    </element>
+  </define>
+
+  <define name="atomPublished">
+    <element name="published"><ref name="atomDateConstruct"/></element>
+  </define>
+
+  <define name="atomRights">
+    <element name="rights"><ref name="atomTextConstruct"/></element>
+  </define>
+
+  <define name="atomSubtitle">
+    <element name="subtitle"><ref name="atomTextConstruct"/></element>
+  </define>
+
+  <define name="atomSummary">
+    <element name="summary"><ref name="atomTextConstruct"/></element>
+  </define>
+
+  <define name="atomTitle">
+    <element name="title"><ref name="atomTextConstruct"/></element>
+  </define>
+
+  <define name="atomUpdated">
+    <element name="updated"><ref name="atomDateConstruct"/></element>
+  </define>
+
+  <!-- Low-level simple types -->
+  <define name="atomUri"><text/></define>
+
+  <define name="atomNCName">
+    <data type="string">
+      <param name="minLength">1</param>
+      <param name="pattern">[^:]*</param>
+    </data>
+  </define>
+
+  <define name="atomMediaType">
+    <data type="string"><param name="pattern">.+/.+</param></data>
+  </define>
+
+  <define name="atomLanguageTag">
+    <data type="string"><param name="pattern">[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*</param></data>
+  </define>
+
+  <define name="atomEmailAddress">
+    <data type="string"><param name="pattern">.+@.+</param></data>
+  </define>
+</grammar>

@@ -108,6 +108,15 @@ export const SeoSettings = z.object({
   llms: z
     .object({ enabled: z.boolean().default(true), summary: z.string().trim().max(1000).default('') })
     .default({ enabled: true, summary: '' }),
+  /** RSS / Atom / JSON feeds for the site, terms, authors and post-type archives. */
+  feeds: z
+    .object({
+      enabled: z.boolean().default(true),
+      items: z.number().int().min(1).max(50).default(20),
+      /** Full post HTML, or the summary only. */
+      fullText: z.boolean().default(true),
+    })
+    .default({ enabled: true, items: 20, fullText: true }),
   indexNow: z
     .object({
       enabled: z.boolean().default(false),
