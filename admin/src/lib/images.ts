@@ -56,6 +56,8 @@ export function dominantColor(rgba: Uint8ClampedArray): string {
 export interface UploadMeta {
   filename: string;
   alt?: string;
+  title?: string;
+  caption?: string;
   width?: number;
   height?: number;
   lqip?: string;

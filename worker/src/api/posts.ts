@@ -463,7 +463,7 @@ async function savePost(c: Ctx, prepared: PreparedSave, existing: PostRecord | n
 }
 
 /** FAQ pairs, video embeds and images for JSON-LD and the image sitemap (null when there are none). */
-function structuredJson(prepared: PreparedSave): string | null {
+export function structuredJson(prepared: Pick<PreparedSave, 'walk'>): string | null {
   const w = prepared.walk;
   const v = {
     faq: w.faq.slice(0, 50).map((f) => ({ q: f.question.slice(0, 500), a: f.answer.slice(0, 2000) })),
@@ -476,7 +476,7 @@ function structuredJson(prepared: PreparedSave): string | null {
   return v.faq.length || v.videos.length || v.images.length ? JSON.stringify(v) : null;
 }
 
-function linkRows(prepared: PreparedSave): LinkRow[] {
+export function linkRows(prepared: Pick<PreparedSave, 'walk'>): LinkRow[] {
   const seen = new Set<string>();
   const out: LinkRow[] = [];
   for (const l of prepared.walk.links) {

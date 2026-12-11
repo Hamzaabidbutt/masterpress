@@ -81,6 +81,7 @@ export function Layout({ children }: { children: ReactNode }) {
               )}
               {can('users.manage') && <NavLink href="/members">Members</NavLink>}
               {can('backups.manage') && <NavLink href="/backups">Backups</NavLink>}
+              {can('import.run') && <NavLink href="/import">Import</NavLink>}
               {can('usage.view') && !me?.user.isSuperadmin && <NavLink href="/usage">Usage</NavLink>}
             </>
           )}

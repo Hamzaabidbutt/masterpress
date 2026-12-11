@@ -51,3 +51,27 @@ export function slugify(input: string, max = 200): string {
     .replace(/^-+|-+$/g, '');
   return s.length > max ? s.slice(0, max).replace(/-+$/, '') : s;
 }
+
+/** YouTube / Vimeo URL → walker embed attrs. */
+export function parseVideoUrl(raw: string): { provider: 'youtube' | 'vimeo'; id: string } | null {
+  let u: URL;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  const host = u.hostname.replace(/^www\.|^m\./, '');
+  if (host === 'youtu.be') {
+    const id = u.pathname.slice(1);
+    return /^[\w-]{11}$/.test(id) ? { provider: 'youtube', id } : null;
+  }
+  if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+    const id = u.searchParams.get('v') ?? u.pathname.match(/^\/(?:embed|shorts|live)\/([\w-]{11})/)?.[1];
+    return id && /^[\w-]{11}$/.test(id) ? { provider: 'youtube', id } : null;
+  }
+  if (host === 'vimeo.com' || host === 'player.vimeo.com') {
+    const id = u.pathname.match(/(\d{5,12})/)?.[1];
+    return id ? { provider: 'vimeo', id } : null;
+  }
+  return null;
+}

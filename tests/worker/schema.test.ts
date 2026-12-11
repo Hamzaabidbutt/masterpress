@@ -9,6 +9,7 @@ import { env } from 'cloudflare:workers';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
+import { IMPORT_CONTROL_SQL, IMPORT_SQL } from '../../worker/src/api/import';
 import { LINK_SQL } from '../../worker/src/api/links';
 import { SITE_USAGE_SQL } from '../../worker/src/api/usage';
 import { BACKUP_TABLES, pageSql } from '../../worker/src/core/backup';
@@ -18,6 +19,24 @@ import { FEED_SQL } from '../../worker/src/db/dal/feeds';
 import { SYSTEM_SQL } from '../../worker/src/db/dal/system';
 import { CRON_INDEX_ALLOWLIST } from '../../worker/src/db/rules';
 import { schema } from '../../worker/src/db/schema';
+
+const J = '["a","b"]';
+const importParams: Record<keyof typeof IMPORT_SQL, unknown[]> = {
+  get: [1, 1],
+  list: [1],
+  mappedPosts: [1, J],
+  mappedMedia: [1, J],
+  mappedMenus: [1, J],
+  types: [1],
+  taxonomies: [1],
+  termsById: [1, '[1,2]'],
+  termsBySlug: [1, 'category', J],
+  permalinks: [1],
+  authors: [1, '[1,2]'],
+  slugs: [1, 'post', 0, 'a', 'a-', 'a.'],
+  pathsTaken: [1, '["/a","/b"]'],
+  mediaById: [1, '[1,2]'],
+};
 
 /** Global control-plane tables (not tenant content). */
 const CONTROL_TABLES = new Set([
@@ -152,6 +171,16 @@ describe('query plans', () => {
       `site usage: ${k}`,
       sql,
       [1],
+    ]),
+    ...Object.entries(IMPORT_SQL).map(([k, sql]): [string, string, unknown[]] => [
+      `import: ${k}`,
+      sql,
+      importParams[k as keyof typeof IMPORT_SQL],
+    ]),
+    ...Object.entries(IMPORT_CONTROL_SQL).map(([k, sql]): [string, string, unknown[]] => [
+      `import (control): ${k}`,
+      sql,
+      k === 'members' ? [1, '[1,2]', 1] : [1],
     ]),
     ['broken links report', LINK_SQL.broken, [1, 500]],
     ['unreachable links report', LINK_SQL.unreachable, [1, 500]],

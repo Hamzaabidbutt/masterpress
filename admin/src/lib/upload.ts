@@ -3,7 +3,11 @@ import { buildUploadForm, encodeVariants, preflight } from './images';
 import type { MediaItem } from './types';
 
 /** Encode in the browser (when possible), then ONE multipart request. */
-export async function uploadFile(file: File, onProgress?: (msg: string) => void): Promise<MediaItem> {
+export async function uploadFile(
+  file: File,
+  onProgress?: (msg: string) => void,
+  extra: { alt?: string; title?: string; caption?: string } = {},
+): Promise<MediaItem> {
   const problem = preflight(file);
   if (problem) throw new Error(problem);
   onProgress?.(`Optimizing ${file.name}…`);
@@ -16,7 +20,7 @@ export async function uploadFile(file: File, onProgress?: (msg: string) => void)
   }
   onProgress?.(`Uploading ${file.name}…`);
   const form = buildUploadForm(
-    { filename: file.name, width: enc?.width, height: enc?.height, lqip: enc?.lqip },
+    { filename: file.name, width: enc?.width, height: enc?.height, lqip: enc?.lqip, ...extra },
     file,
     enc?.variants ?? [],
   );

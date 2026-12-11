@@ -24,6 +24,7 @@ const Redirects = lazy(() => import('./routes/Redirects'));
 const Backups = lazy(() => import('./routes/Backups'));
 const Links = lazy(() => import('./routes/Links'));
 const Usage = lazy(() => import('./routes/Usage'));
+const Import = lazy(() => import('./routes/Import'));
 
 export function App() {
   const { me, loading, site } = useSession();
@@ -75,6 +76,7 @@ export function App() {
                       <Route path="/redirects" component={Redirects} />
                       <Route path="/backups" component={Backups} />
                       <Route path="/links" component={Links} />
+                      <Route path="/import" component={Import} />
                       <Route>
                         <Empty>Page not found.</Empty>
                       </Route>
