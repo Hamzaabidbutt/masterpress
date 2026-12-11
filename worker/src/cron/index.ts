@@ -8,6 +8,7 @@
  * Cross-site reads use SYSTEM_SQL (the cron-only indexes); every write is re-scoped to one site.
  */
 import { auditStatement } from '../auth/audit';
+import { type BackupRow, STEP_COST, stepBackup } from '../core/backup';
 import { batchWithBump } from '../core/publish-versions';
 import { scopesForPostChange } from '../core/versions';
 import { shardBinding } from '../db/client';
@@ -62,6 +63,7 @@ interface Probe {
   indexNow: number[];
   due: Due[];
   renders: Queued[];
+  backup: BackupRow | null;
 }
 
 export interface TickOptions {
@@ -75,6 +77,7 @@ export interface TickResult {
   published: number;
   rendered: number;
   indexNow: number;
+  backupSteps: number;
   /** Tasks that had work but no budget left this tick. */
   deferred: string[];
   errors: string[];
@@ -83,7 +86,8 @@ export interface TickResult {
 
 /**
  * The 5-minute tick, in priority order: publish due posts, flush IndexNow, drain the render fallback
- * queue. One batched probe per shard finds all three kinds of work (one D1 query per shard, not three).
+ * queue, advance running backups. One batched probe per shard finds every kind of work, so an idle
+ * tick costs one D1 query per shard.
  */
 export async function tick(env: Env, now: number, opts: TickOptions = {}): Promise<TickResult> {
   const meter = opts.meter ?? new Meter();
@@ -92,6 +96,7 @@ export async function tick(env: Env, now: number, opts: TickOptions = {}): Promi
     published: 0,
     rendered: 0,
     indexNow: 0,
+    backupSteps: 0,
     deferred: [],
     errors: [],
     usage: meter.used,
@@ -116,16 +121,18 @@ export async function tick(env: Env, now: number, opts: TickOptions = {}): Promi
     for (const shard of shards(m)) {
       if (!meter.fits({ d1: 1, internal: 1 })) return void defer('probe');
       const db = shardBinding(m, shard);
-      const [inr, due, rq] = await db.batch([
+      const [inr, due, rq, bk] = await db.batch([
         db.prepare(SQL_INDEXNOW_SITES).bind(MAX_SITES_PER_TICK),
         db.prepare(SYSTEM_SQL.dueScheduled).bind(now, MAX_PUBLISH_PER_TICK),
         db.prepare(SYSTEM_SQL.renderQueue).bind(MAX_RENDERS_PER_TICK),
+        db.prepare(SYSTEM_SQL.runningBackup),
       ]);
       probes.push({
         shard,
         indexNow: ((inr?.results ?? []) as Array<{ siteId: number }>).map((r) => r.siteId),
         due: (due?.results ?? []) as unknown as Due[],
         renders: (rq?.results ?? []) as unknown as Queued[],
+        backup: (bk?.results[0] as BackupRow | undefined) ?? null,
       });
     }
   });
@@ -160,6 +167,15 @@ export async function tick(env: Env, now: number, opts: TickOptions = {}): Promi
     const limit = out.published ? 1 : MAX_RENDERS_PER_TICK;
     const queued = probes.flatMap((p) => p.renders.map((r) => ({ ...r, shard: p.shard })));
     out.rendered = await drainQueued(m, queued.slice(0, limit), meter, () => defer('render'));
+  });
+
+  await run('backup', async () => {
+    // Lowest priority: one step of each shard's oldest running backup (the admin page usually finishes it first).
+    for (const p of probes) {
+      if (!p.backup) continue;
+      if (!meter.fits(STEP_COST)) return void defer('backup');
+      if ((await stepBackup(m, p.shard, p.backup, now, meter)).advanced) out.backupSteps++;
+    }
   });
 
   return out;

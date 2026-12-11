@@ -9,6 +9,7 @@ import { env } from 'cloudflare:workers';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
+import { BACKUP_TABLES, pageSql } from '../../worker/src/core/backup';
 import { SQL_SITE_BY_HOST, SQL_SITE_BY_ID } from '../../worker/src/core/site';
 import { SQL_VERSIONS } from '../../worker/src/core/version-store';
 import { FEED_SQL } from '../../worker/src/db/dal/feeds';
@@ -138,6 +139,19 @@ describe('query plans', () => {
       'DELETE FROM not_found_log WHERE site_id IN (SELECT value FROM json_each(?)) AND last_seen < ?',
       ['[1,2,3]', 1],
     ],
+    ['running backup (cron)', SYSTEM_SQL.runningBackup, []],
+    [
+      'backup retention',
+      "SELECT id FROM backups WHERE site_id = ? AND status = 'done' ORDER BY started_at DESC LIMIT -1 OFFSET ?",
+      [1, 7],
+    ],
+    // Every backup export page, first and subsequent (keyset on the table's key after site_id).
+    ...BACKUP_TABLES.flatMap(
+      (t): Array<[string, string, unknown[]]> => [
+        [`backup page ${t.name} (first)`, pageSql(t, true), [1, t.page]],
+        [`backup page ${t.name} (next)`, pageSql(t, false), [1, ...t.key.map(() => 1), t.page]],
+      ],
+    ),
   ];
   async function badPlanSteps(sql: string, params: unknown[]) {
     const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`)
@@ -159,6 +173,15 @@ describe('query plans', () => {
     expect(await badPlanSteps('SELECT id FROM posts WHERE title = ? ORDER BY word_count', ['x'])).not.toEqual(
       [],
     );
+  });
+
+  it('backup pages seek to the key range instead of re-reading the site', async () => {
+    for (const t of BACKUP_TABLES) {
+      const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${pageSql(t, false)}`)
+        .bind(1, ...t.key.map(() => 1), t.page)
+        .all<{ detail: string }>();
+      expect(results.map((r) => r.detail).join(), t.name).toMatch(/\(site_id=\? AND [^)]*>\?|\)>\(/);
+    }
   });
 
   for (const [label, sql, params] of plans) {

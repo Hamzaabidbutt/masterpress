@@ -47,6 +47,28 @@ export async function api<T = Record<string, unknown>>(
   return data as T;
 }
 
+/**
+ * Downloads an authenticated file (the API needs the site/CSRF headers a plain link can't send) and
+ * hands it to the browser as a normal download.
+ */
+export async function download(path: string, fallbackName: string): Promise<void> {
+  const headers: Record<string, string> = { 'x-mp-request': '1' };
+  if (currentSite) headers['x-mp-site'] = String(currentSite);
+  if (bookmark) headers['x-mp-bookmark'] = bookmark;
+  const res = await fetch(`/api/v1${path}`, { headers, credentials: 'same-origin' });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    throw new ApiError(res.status, String(data.error ?? res.statusText), data);
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? fallbackName;
+  const url = URL.createObjectURL(await res.blob());
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
 export const get = <T>(path: string) => api<T>('GET', path);
 export const post = <T>(path: string, body?: Body) => api<T>('POST', path, body ?? {});
 export const put = <T>(path: string, body: Body) => api<T>('PUT', path, body);

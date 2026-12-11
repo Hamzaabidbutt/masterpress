@@ -7,4 +7,5 @@ export const CRON_INDEX_ALLOWLIST: ReadonlySet<string> = new Set([
   'posts_trashed',
   'links_due',
   'render_queue_age',
+  'backups_running',
 ]);
