@@ -609,6 +609,17 @@ describe('term SEO and link suggestions', () => {
     expect(r.status).toBe(200);
     expect(r.body.suggestions.map((s) => s.title)).toContain('Kite Flying Basics');
   });
+
+  it('authors can read the snippet settings their SERP preview needs, but not the full settings', async () => {
+    const r = await author.json<{ host: string; separator: string; titles: { single: string } }>(
+      'GET',
+      '/api/v1/site/seo/snippet',
+    );
+    expect(r.status).toBe(200);
+    expect(r.body.host).toBe(HOST);
+    expect(r.body.titles.single).toContain('%title%');
+    expect((await author.json('GET', '/api/v1/site/seo/settings')).status).toBe(403);
+  });
 });
 
 describe('IndexNow', () => {

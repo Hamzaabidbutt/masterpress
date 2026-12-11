@@ -40,7 +40,8 @@ const pageParam = (c: Ctx) => Math.max(1, Math.min(10_000, Number(c.req.query('p
 
 seoRoutes.use('/seo/*', async (c, next) => {
   // Link suggestions serve the editor; everything else is site-wide SEO.
-  if (c.req.path.endsWith('/seo/link-suggestions')) return requireCap('seo.edit_post')(c, next);
+  if (c.req.path.endsWith('/seo/link-suggestions') || c.req.path.endsWith('/seo/snippet'))
+    return requireCap('seo.edit_post')(c, next);
   return requireCap('seo.manage')(c, next);
 });
 seoRoutes.use('/redirects', requireCap('seo.manage'));
@@ -109,6 +110,36 @@ seoRoutes.put('/seo/settings', async (c) => {
     meta: { indexNow: settings.indexNow.enabled, sitemap: settings.sitemap.enabled },
   });
   return c.json({ settings });
+});
+
+/** What the editor's SERP preview needs (title templates, origin, tagline) for anyone who edits SEO. */
+seoRoutes.get('/seo/snippet', async (c) => {
+  const site = c.get('site');
+  const [settings, identity, host] = await Promise.all([
+    loadSettings(c),
+    appearanceDal(contentDb(c), site.id).getSettings(['site.identity']),
+    c
+      .get('cdb')
+      .prepare('SELECT hostname FROM domains WHERE site_id = ? AND is_primary = 1')
+      .bind(site.id)
+      .first<{ hostname: string }>(),
+  ]);
+  let tagline = '';
+  try {
+    tagline = String((JSON.parse(identity.results[0]?.value ?? '{}') as { tagline?: string }).tagline ?? '');
+  } catch {
+    tagline = '';
+  }
+  return c.json({
+    siteName: site.name,
+    tagline,
+    host: host?.hostname ?? null,
+    separator: settings.separator,
+    titles: settings.titles,
+    types: Object.fromEntries(
+      Object.entries(settings.types).map(([k, v]) => [k, { title: v.title ?? null, noindex: v.noindex }]),
+    ),
+  });
 });
 
 // ── term SEO ─────────────────────────────────────────────────────────────────────────────
