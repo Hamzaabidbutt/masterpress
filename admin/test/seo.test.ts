@@ -2,7 +2,14 @@ import { Editor } from '@tiptap/react';
 import { describe, expect, it } from 'vitest';
 import { extensions } from '../src/editor/extensions';
 import { analyzeDoc, createAnalyzer } from '../src/seo/analyze';
-import { displayUrl, fallbackDescription, TITLE_FONT, TITLE_MAX_PX, textWidth, truncateToWidth } from '../src/seo/serp';
+import {
+  displayUrl,
+  fallbackDescription,
+  TITLE_FONT,
+  TITLE_MAX_PX,
+  textWidth,
+  truncateToWidth,
+} from '../src/seo/serp';
 import { finalTitle, type Snippet, seoFromLoaded, seoProblems, seoToInput } from '../src/seo/state';
 
 const snippet: Snippet = {

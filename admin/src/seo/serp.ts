@@ -14,7 +14,8 @@ let ctx: CanvasRenderingContext2D | null | undefined;
 function canvas(): CanvasRenderingContext2D | null {
   if (ctx !== undefined) return ctx;
   try {
-    ctx = typeof document === 'undefined' ? null : (document.createElement('canvas').getContext('2d') ?? null);
+    ctx =
+      typeof document === 'undefined' ? null : (document.createElement('canvas').getContext('2d') ?? null);
   } catch {
     ctx = null;
   }
