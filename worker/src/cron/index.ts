@@ -13,11 +13,13 @@ import { postsDal } from '../db/dal/posts';
 import { systemDal } from '../db/dal/system';
 import type { Env } from '../env';
 import { enqueueRender, renderPostToStore } from '../public/invalidate';
+import { flushIndexNow } from '../seo/indexnow';
 
 export const MAX_PUBLISH_PER_TICK = 10;
 /** Fallback renders per tick when the queue was unavailable (each render is a few ms of CPU). */
 export const MAX_RENDERS_PER_TICK = 3;
 export const TRASH_DAYS = 30;
+export const NOT_FOUND_DAYS = 90;
 const TRASH_PURGE_PER_RUN = 25;
 const SESSION_IDLE_SEC = 7 * 86400;
 
@@ -38,6 +40,8 @@ function groupBySite<T extends { siteId: number }>(rows: T[]): Map<number, T[]> 
 }
 
 export async function publishScheduled(env: Env, now: number) {
+  // IndexNow first: URLs queued by this tick's publishing go out on the next tick (≤ 5 minutes).
+  const indexNow = (await flushIndexNow(env)).reduce((n, r) => n + r.sent, 0);
   let budget = MAX_PUBLISH_PER_TICK;
   let published = 0;
   for (const shard of shards(env)) {
@@ -87,7 +91,7 @@ export async function publishScheduled(env: Env, now: number) {
     }
   }
   const rendered = await drainRenderQueue(env, published ? 1 : MAX_RENDERS_PER_TICK);
-  return { published, rendered };
+  return { published, rendered, indexNow };
 }
 
 /** render_queue holds renders the queue couldn't take (free-plan Queues budget, outages). */
@@ -137,6 +141,23 @@ export async function nightly(env: Env, now: number) {
       purged += rows.length;
     }
   }
+  // 404 log: entries not seen for 90 days go (per site, on the site-first nf_recent index).
+  let notFound = 0;
+  const { results: siteRows } = await env.DB.prepare('SELECT id, shard FROM sites').all<{
+    id: number;
+    shard: string;
+  }>();
+  for (const s of siteRows) {
+    try {
+      const r = await shardBinding(env, s.shard)
+        .prepare('DELETE FROM not_found_log WHERE site_id = ? AND last_seen < ?')
+        .bind(s.id, now - NOT_FOUND_DAYS * 86400)
+        .run();
+      notFound += r.meta.changes;
+    } catch (e) {
+      console.error('404 prune failed', s.id, (e as Error).message);
+    }
+  }
   const [sessions, invites, throttle] = await env.DB.batch([
     env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?1 OR last_seen_at < ?2').bind(
       now,
@@ -150,6 +171,7 @@ export async function nightly(env: Env, now: number) {
   ]);
   return {
     purged,
+    notFound,
     sessions: sessions?.meta.changes ?? 0,
     invites: invites?.meta.changes ?? 0,
     throttle: throttle?.meta.changes ?? 0,

@@ -7,8 +7,10 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { nightly } from '../../worker/src/cron/index';
 import worker from '../../worker/src/index';
 import { docKey } from '../../worker/src/seo/documents';
+import { flushIndexNow, INDEXNOW_ENDPOINT } from '../../worker/src/seo/indexnow';
 import { hitMonitor } from '../../worker/src/seo/monitor';
 import { signUp } from './users';
 
@@ -606,5 +608,89 @@ describe('term SEO and link suggestions', () => {
     );
     expect(r.status).toBe(200);
     expect(r.body.suggestions.map((s) => s.title)).toContain('Kite Flying Basics');
+  });
+});
+
+describe('IndexNow', () => {
+  const queued = async () =>
+    (
+      await env.DB.prepare('SELECT url FROM indexnow_queue WHERE site_id = ? ORDER BY url').bind(siteId).all<{
+        url: string;
+      }>()
+    ).results.map((r) => r.url);
+
+  it('publishing queues URLs; the cron sends one batch per site and clears the queue', async () => {
+    const s = await putSettings({ indexNow: { enabled: true, key: null } });
+    await env.DB.prepare('DELETE FROM indexnow_queue WHERE site_id = ?').bind(siteId).run();
+    const a = await publish('Index Me Now');
+    const b = await publish('Café Crème');
+    expect(await queued()).toEqual([a.path, b.path].sort());
+
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const ok = async (url: string, init: RequestInit) => {
+      calls.push({ url, body: JSON.parse(String(init.body)) });
+      return new Response(null, { status: 202 });
+    };
+    // Outside production nothing is sent (dev/test sites must not ping search engines)…
+    const dry = await flushIndexNow(env, { fetcher: ok });
+    expect(calls).toHaveLength(0);
+    expect(dry.find((r) => r.siteId === siteId)).toMatchObject({ sent: 0, dropped: 2 });
+
+    // …in production it is one POST with every queued URL.
+    await publish('Index Me Too');
+    await publish('And Me');
+    const out = await flushIndexNow(env, { fetcher: ok, send: true });
+    expect(out.find((r) => r.siteId === siteId)).toMatchObject({ sent: 2, status: 202 });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe(INDEXNOW_ENDPOINT);
+    expect(calls[0]!.body).toEqual({
+      host: HOST,
+      key: s.indexNow.key,
+      keyLocation: `${O}/${s.indexNow.key}.txt`,
+      urlList: [`${O}/and-me`, `${O}/index-me-too`],
+    });
+    expect(await queued()).toEqual([]);
+  });
+
+  it('keeps the queue on 429/5xx, drops it on other 4xx, clears it when IndexNow is off', async () => {
+    await publish('Retry Later');
+    const status = (n: number) => async () => new Response(null, { status: n });
+    await flushIndexNow(env, { fetcher: status(429), send: true });
+    expect(await queued()).toEqual(['/retry-later']);
+    await flushIndexNow(env, { fetcher: status(503), send: true });
+    expect(await queued()).toEqual(['/retry-later']);
+    await flushIndexNow(env, { fetcher: status(403), send: true });
+    expect(await queued()).toEqual([]);
+
+    await putSettings({ indexNow: { enabled: false, key: null } });
+    await publish('Not Announced');
+    let called = false;
+    await flushIndexNow(env, {
+      fetcher: async () => {
+        called = true;
+        return new Response(null, { status: 200 });
+      },
+      send: true,
+    });
+    expect(called).toBe(false);
+    expect(await queued()).toEqual([]);
+    expect((await page(`/${'a'.repeat(32)}.txt`)).res.status).toBe(404);
+  });
+
+  it('the nightly job prunes 404s not seen for 90 days', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    await env.DB.prepare('DELETE FROM not_found_log WHERE site_id = ?').bind(siteId).run();
+    await env.DB.batch([
+      env.DB.prepare(
+        'INSERT INTO not_found_log (site_id, path, hits, first_seen, last_seen) VALUES (?, ?, 1, ?, ?)',
+      ).bind(siteId, '/ancient', now - 200 * 86400, now - 100 * 86400),
+      env.DB.prepare(
+        'INSERT INTO not_found_log (site_id, path, hits, first_seen, last_seen) VALUES (?, ?, 1, ?, ?)',
+      ).bind(siteId, '/recent', now - 10, now - 10),
+    ]);
+    const out = await nightly(env, now);
+    expect(out.notFound).toBe(1);
+    const left = await root.json<{ items: Array<{ path: string }> }>('GET', '/api/v1/site/seo/404s');
+    expect(left.body.items.map((i) => i.path)).toEqual(['/recent']);
   });
 });
