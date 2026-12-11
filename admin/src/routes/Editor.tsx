@@ -21,6 +21,16 @@ import { ApiError, errorMessage, get, post, put } from '../lib/api';
 import { clearDraft, draftKey, type LocalDraft, readDraft, writeDraft } from '../lib/drafts';
 import { useLoad, useSession } from '../lib/session';
 import type { FieldGroup, MediaItem, PostListItem, PostStatus, PostType, Taxonomy, Term } from '../lib/types';
+import type { AnalyzeResult } from '../seo/analyze';
+import { SeoPanel } from '../seo/SeoPanel';
+import {
+  type LoadedSeo,
+  type SeoState,
+  type Snippet,
+  seoFromLoaded,
+  seoProblems,
+  seoToInput,
+} from '../seo/state';
 
 interface Loaded {
   post: {
@@ -42,7 +52,7 @@ interface Loaded {
   };
   termIds: number[];
   meta: Record<string, string>;
-  seo: { title?: string; description?: string; focusKeywords?: string[] } | null;
+  seo: LoadedSeo;
   autosave: { title: string | null; excerpt: string | null; content: JSONContent; createdAt: number } | null;
   can: { edit: boolean; publish: boolean; delete: boolean };
 }
@@ -62,14 +72,15 @@ function takeFlash(postId: number | undefined): Notice | null {
 }
 
 export default function EditorRoute({ id, type }: { id?: number; type?: string }) {
-  const { site } = useSession();
+  const { site, can } = useSession();
   const data = useLoad(async () => {
     const loaded = id ? await get<Loaded>(`/site/posts/${id}`) : null;
     const t = loaded?.post.type ?? type ?? 'post';
-    const [types, taxes, groups] = await Promise.all([
+    const [types, taxes, groups, snippet] = await Promise.all([
       get<{ types: PostType[] }>('/site/types'),
       get<{ taxonomies: Taxonomy[] }>('/site/taxonomies'),
       get<{ groups: FieldGroup[] }>('/site/field-groups'),
+      can('seo.edit_post') ? get<Snippet>('/site/seo/snippet').catch(() => null) : Promise.resolve(null),
     ]);
     const typeInfo = types.types.find((x) => x.name === t);
     if (!typeInfo) throw new Error(`Unknown post type ${t}`);
@@ -94,7 +105,7 @@ export default function EditorRoute({ id, type }: { id?: number; type?: string }
           () => null,
         )
       : null;
-    return { loaded, typeInfo, myTaxes, terms, fields, parents, featured };
+    return { loaded, typeInfo, myTaxes, terms, fields, parents, featured, snippet };
   }, [id, type, site?.id]);
 
   if (data.loading) return <Spinner />;
@@ -110,6 +121,7 @@ function EditorForm({
   fields,
   parents,
   featured: initialFeatured,
+  snippet,
   siteId,
 }: {
   loaded: Loaded | null;
@@ -119,6 +131,7 @@ function EditorForm({
   fields: FieldDef[];
   parents: PostListItem[];
   featured: MediaItem | null;
+  snippet: Snippet | null;
   siteId: number;
 }) {
   const { can } = useSession();
@@ -136,9 +149,11 @@ function EditorForm({
   const [terms, setTerms] = useState(initialTerms);
   const [tagText, setTagText] = useState<Record<string, string>>({});
   const [meta, setMeta] = useState<Record<string, string>>(loaded?.meta ?? {});
-  const [seoTitle, setSeoTitle] = useState(loaded?.seo?.title ?? '');
-  const [seoDesc, setSeoDesc] = useState(loaded?.seo?.description ?? '');
-  const [focusKw, setFocusKw] = useState(loaded?.seo?.focusKeywords?.[0] ?? '');
+  const [seo, setSeo] = useState<SeoState>(() => seoFromLoaded(loaded?.seo));
+  const analysis = useRef<AnalyzeResult | null>(null);
+  const onAnalysis = useCallback((a: AnalyzeResult | null) => {
+    analysis.current = a;
+  }, []);
   const [featured, setFeatured] = useState<MediaItem | null>(initialFeatured);
   const [parentId, setParentId] = useState<number | null>(p?.parentId ?? null);
   const [menuOrder, setMenuOrder] = useState(p?.menuOrder ?? 0);
@@ -253,6 +268,11 @@ function EditorForm({
 
   async function save(target: PostStatus) {
     if (!editor) return;
+    const problems = can('seo.edit_post') ? seoProblems(seo) : [];
+    if (problems.length) {
+      setNotice({ tone: 'error', text: problems.join(' ') });
+      return;
+    }
     setSaving(true);
     setNotice(null);
     try {
@@ -268,13 +288,7 @@ function EditorForm({
         content: editor.getJSON(),
         termIds: ids,
         meta: fields.length || Object.keys(meta).length ? meta : undefined,
-        seo: can('seo.edit_post')
-          ? {
-              title: seoTitle || undefined,
-              description: seoDesc || undefined,
-              focusKeywords: focusKw ? [focusKw] : undefined,
-            }
-          : undefined,
+        seo: can('seo.edit_post') ? seoToInput(seo, analysis.current) : undefined,
         featuredMediaId: featured?.id ?? null,
         parentId: typeInfo.hierarchical ? parentId : undefined,
         menuOrder,
@@ -339,6 +353,12 @@ function EditorForm({
   }
 
   const canPublish = loaded ? loaded.can.publish : can('posts.publish');
+  const primaryTax = myTaxes.find((t) => t.hierarchical);
+  const primaryOptions = primaryTax
+    ? (terms[primaryTax.name] ?? [])
+        .filter((t) => termIds.includes(t.id))
+        .map((t) => ({ id: t.id, name: t.name }))
+    : [];
   const isLive = status === 'published';
   const future = scheduleAt && (fromLocalInput(scheduleAt) ?? 0) > Date.now() / 1000;
 
@@ -403,36 +423,21 @@ function EditorForm({
           </Card>
         )}
         {can('seo.edit_post') && (
-          <Card title="Search appearance">
-            <div className="space-y-3">
-              <Field label="SEO title" id="seo-title" hint={`${(seoTitle || title).length}/60`}>
-                <Input
-                  id="seo-title"
-                  value={seoTitle}
-                  placeholder={title}
-                  onChange={(e) => set(setSeoTitle)(e.target.value)}
-                />
-              </Field>
-              <Field label="Meta description" id="seo-desc" hint={`${seoDesc.length}/160`}>
-                <Textarea
-                  id="seo-desc"
-                  rows={2}
-                  value={seoDesc}
-                  onChange={(e) => set(setSeoDesc)(e.target.value)}
-                />
-              </Field>
-              <Field label="Focus keyword" id="seo-kw">
-                <Input id="seo-kw" value={focusKw} onChange={(e) => set(setFocusKw)(e.target.value)} />
-              </Field>
-              <div className="rounded-md border border-zinc-200 p-3 text-sm">
-                <div className="truncate text-[#1a0dab]">{seoTitle || title || 'Title'}</div>
-                <div className="truncate text-xs text-green-800">{path ?? `/${slug || 'your-post'}`}</div>
-                <div className="line-clamp-2 text-zinc-600">
-                  {seoDesc || excerpt || 'Add a meta description to control the snippet.'}
-                </div>
-              </div>
-            </div>
-          </Card>
+          <SeoPanel
+            value={seo}
+            onChange={set(setSeo)}
+            onAnalysis={onAnalysis}
+            editor={editor}
+            postId={postId}
+            postType={typeInfo.name}
+            title={title}
+            slug={slug}
+            path={path}
+            excerpt={excerpt}
+            snippet={snippet}
+            featured={featured}
+            primaryOptions={primaryOptions}
+          />
         )}
       </div>
 

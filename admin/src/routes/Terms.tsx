@@ -1,6 +1,18 @@
 import { useState } from 'react';
-import { Alert, Button, Card, Empty, Field, Input, PageHeader, Select, Spinner } from '../components/ui';
-import { del, errorMessage, get, patch, post } from '../lib/api';
+import {
+  Alert,
+  Button,
+  Card,
+  Dialog,
+  Empty,
+  Field,
+  Input,
+  PageHeader,
+  Select,
+  Spinner,
+  Textarea,
+} from '../components/ui';
+import { del, errorMessage, get, patch, post, put } from '../lib/api';
 import { useLoad, useSession } from '../lib/session';
 import type { Taxonomy, Term } from '../lib/types';
 
@@ -21,6 +33,7 @@ export default function Terms({ taxonomy }: { taxonomy: string }) {
   const [slug, setSlug] = useState('');
   const [parent, setParent] = useState('');
   const [error, setError] = useState('');
+  const [seoTerm, setSeoTerm] = useState<Term | null>(null);
   const run = async (fn: () => Promise<unknown>) => {
     setError('');
     try {
@@ -105,37 +118,46 @@ export default function Terms({ taxonomy }: { taxonomy: string }) {
                     <td className="px-4 py-2 text-zinc-500">{x.path}</td>
                     <td className="px-4 py-2">{x.postCount}</td>
                     <td className="px-4 py-2 text-right">
-                      {manage && (
+                      {(manage || can('seo.manage')) && (
                         <span className="flex justify-end gap-1">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => {
-                              const n = prompt('New name', x.name);
-                              if (n) void run(() => patch(`/site/terms/${x.id}`, { name: n }));
-                            }}
-                          >
-                            Rename
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => {
-                              const s = prompt('New slug (old URLs will redirect)', x.slug);
-                              if (s) void run(() => patch(`/site/terms/${x.id}`, { slug: s }));
-                            }}
-                          >
-                            Slug
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() =>
-                              confirm(`Delete “${x.name}”?`) && void run(() => del(`/site/terms/${x.id}`))
-                            }
-                          >
-                            Delete
-                          </Button>
+                          {can('seo.manage') && (
+                            <Button size="sm" variant="ghost" onClick={() => setSeoTerm(x)}>
+                              SEO
+                            </Button>
+                          )}
+                          {manage && (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => {
+                                  const n = prompt('New name', x.name);
+                                  if (n) void run(() => patch(`/site/terms/${x.id}`, { name: n }));
+                                }}
+                              >
+                                Rename
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => {
+                                  const s = prompt('New slug (old URLs will redirect)', x.slug);
+                                  if (s) void run(() => patch(`/site/terms/${x.id}`, { slug: s }));
+                                }}
+                              >
+                                Slug
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() =>
+                                  confirm(`Delete “${x.name}”?`) && void run(() => del(`/site/terms/${x.id}`))
+                                }
+                              >
+                                Delete
+                              </Button>
+                            </>
+                          )}
                         </span>
                       )}
                     </td>
@@ -146,6 +168,82 @@ export default function Terms({ taxonomy }: { taxonomy: string }) {
           )}
         </div>
       </div>
+      <Dialog open={!!seoTerm} title={`SEO: ${seoTerm?.name ?? ''}`} onClose={() => setSeoTerm(null)}>
+        {seoTerm && <TermSeoForm key={seoTerm.id} term={seoTerm} onDone={() => setSeoTerm(null)} />}
+      </Dialog>
     </>
+  );
+}
+
+interface TermSeo {
+  title: string;
+  description: string;
+  canonical: string;
+  robots: { index: boolean; follow: boolean };
+}
+function TermSeoForm({ term, onDone }: { term: Term; onDone: () => void }) {
+  const data = useLoad(() => get<{ seo: TermSeo }>(`/site/seo/terms/${term.id}`), [term.id]);
+  const [v, setV] = useState<TermSeo | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const cur = v ?? data.data?.seo ?? null;
+  if (data.error) return <Alert>{errorMessage(data.error)}</Alert>;
+  if (!cur) return <Spinner />;
+  const set = (p: Partial<TermSeo>) => setV({ ...cur, ...p });
+  return (
+    <form
+      className="space-y-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        setError(null);
+        put(`/site/seo/terms/${term.id}`, cur).then(onDone, (err) => setError(errorMessage(err)));
+      }}
+    >
+      {error && <Alert>{error}</Alert>}
+      <Field label="SEO title" id="ts-title" hint="(empty = archive title template)">
+        <Input
+          id="ts-title"
+          maxLength={300}
+          value={cur.title}
+          placeholder={term.name}
+          onChange={(e) => set({ title: e.target.value })}
+        />
+      </Field>
+      <Field label="Meta description" id="ts-desc">
+        <Textarea
+          id="ts-desc"
+          rows={3}
+          maxLength={500}
+          value={cur.description}
+          onChange={(e) => set({ description: e.target.value })}
+        />
+      </Field>
+      <Field label="Canonical URL" id="ts-canonical" hint="(empty = this archive)">
+        <Input
+          id="ts-canonical"
+          type="url"
+          value={cur.canonical}
+          onChange={(e) => set({ canonical: e.target.value })}
+        />
+      </Field>
+      <div className="space-y-1 text-sm">
+        <label className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={cur.robots.index !== false}
+            onChange={(e) => set({ robots: { ...cur.robots, index: e.target.checked } })}
+          />
+          Show this archive in search results (also lists it in the sitemap)
+        </label>
+        <label className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={cur.robots.follow !== false}
+            onChange={(e) => set({ robots: { ...cur.robots, follow: e.target.checked } })}
+          />
+          Follow links on this archive
+        </label>
+      </div>
+      <Button type="submit">Save</Button>
+    </form>
   );
 }

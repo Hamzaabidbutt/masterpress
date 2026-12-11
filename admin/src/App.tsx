@@ -19,6 +19,8 @@ const Account = lazy(() => import('./routes/Account'));
 const Appearance = lazy(() => import('./routes/Appearance'));
 const Menus = lazy(() => import('./routes/Menus'));
 const Reading = lazy(() => import('./routes/Reading'));
+const SeoSettings = lazy(() => import('./routes/SeoSettings'));
+const Redirects = lazy(() => import('./routes/Redirects'));
 
 export function App() {
   const { me, loading, site } = useSession();
@@ -65,6 +67,8 @@ export function App() {
                       <Route path="/appearance" component={Appearance} />
                       <Route path="/menus" component={Menus} />
                       <Route path="/settings/reading" component={Reading} />
+                      <Route path="/seo" component={SeoSettings} />
+                      <Route path="/redirects" component={Redirects} />
                       <Route>
                         <Empty>Page not found.</Empty>
                       </Route>

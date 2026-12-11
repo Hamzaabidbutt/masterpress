@@ -132,6 +132,7 @@ seoRoutes.get('/seo/snippet', async (c) => {
   }
   return c.json({
     siteName: site.name,
+    locale: site.locale,
     tagline,
     host: host?.hostname ?? null,
     separator: settings.separator,
