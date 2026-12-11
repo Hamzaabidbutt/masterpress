@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest';
 import { SQL_SITE_BY_HOST, SQL_SITE_BY_ID } from '../../worker/src/core/site';
 import { SQL_VERSIONS } from '../../worker/src/core/version-store';
 import { FEED_SQL } from '../../worker/src/db/dal/feeds';
+import { SYSTEM_SQL } from '../../worker/src/db/dal/system';
 import { CRON_INDEX_ALLOWLIST } from '../../worker/src/db/rules';
 import { schema } from '../../worker/src/db/schema';
 
@@ -129,10 +130,13 @@ describe('query plans', () => {
     ['feed by type', FEED_SQL.byType, [1, 1, 'post', 20]],
     ['feed by term', FEED_SQL.byTerm, [1, 1, 2, 20]],
     ['feed by author', FEED_SQL.byAuthor, [1, 1, 2, 20]],
+    ['scheduled (cron)', SYSTEM_SQL.dueScheduled, [1, 10]],
+    ['expired trash (cron)', SYSTEM_SQL.expiredTrash, [1, 25]],
+    ['render fallback queue (cron)', SYSTEM_SQL.renderQueue, [3]],
     [
-      'scheduled (cron)',
-      "SELECT site_id, id FROM posts WHERE status = 'scheduled' AND scheduled_for <= ? ORDER BY scheduled_for LIMIT 50",
-      [1],
+      '404 prune for a shard (nightly)',
+      'DELETE FROM not_found_log WHERE site_id IN (SELECT value FROM json_each(?)) AND last_seen < ?',
+      ['[1,2,3]', 1],
     ],
   ];
   async function badPlanSteps(sql: string, params: unknown[]) {
@@ -142,7 +146,12 @@ describe('query plans', () => {
     return results
       .map((r) => r.detail)
       .filter(
-        (d) => (/^SCAN /.test(d) && !/USING (COVERING )?INDEX/.test(d)) || /TEMP B-TREE FOR ORDER BY/.test(d),
+        // Scanning json_each walks the bound parameter list, not a table.
+        (d) =>
+          (/^SCAN /.test(d) &&
+            !/USING (COVERING )?INDEX/.test(d) &&
+            !/^SCAN json_each VIRTUAL TABLE/.test(d)) ||
+          /TEMP B-TREE FOR ORDER BY/.test(d),
       );
   }
 

@@ -28,21 +28,40 @@ function shards(env: Env): Array<[string, D1Database]> {
   return out;
 }
 
+/** Distinct sites with queued URLs, via the queue's (site_id, url) primary key. */
+export const SQL_INDEXNOW_SITES = 'SELECT DISTINCT site_id AS siteId FROM indexnow_queue LIMIT ?';
+
+/** Worst-case cost of one site's flush: settings+urls batch, host lookup, clear; one POST. */
+export const INDEXNOW_SITE_COST = { d1: 3, fetch: 1, internal: 3 } as const;
+
 export async function flushIndexNow(
   env: Env,
-  opts: { fetcher?: Fetcher; send?: boolean } = {},
+  opts: {
+    fetcher?: Fetcher;
+    send?: boolean;
+    /** Sites with work per shard, when the caller already probed (cron dispatcher). */
+    sites?: Map<string, number[]>;
+    /** Asked before each site; false stops the flush (tick budget). */
+    more?: () => boolean;
+  } = {},
 ): Promise<IndexNowResult[]> {
   const send = opts.send ?? env.ENVIRONMENT === 'production';
   const fetcher = opts.fetcher ?? ((u, i) => fetch(u, i));
   const results: IndexNowResult[] = [];
-  for (const [, content] of shards(env)) {
+  for (const [shard, content] of shards(env)) {
     if (results.length >= MAX_SITES_PER_TICK) break;
-    // Distinct sites with work, via the queue's (site_id, url) primary key.
-    const { results: sites } = await content
-      .prepare('SELECT DISTINCT site_id AS siteId FROM indexnow_queue LIMIT ?')
-      .bind(MAX_SITES_PER_TICK - results.length)
-      .all<{ siteId: number }>();
+    const sites = opts.sites
+      ? (opts.sites.get(shard) ?? [])
+          .slice(0, MAX_SITES_PER_TICK - results.length)
+          .map((siteId) => ({ siteId }))
+      : (
+          await content
+            .prepare(SQL_INDEXNOW_SITES)
+            .bind(MAX_SITES_PER_TICK - results.length)
+            .all<{ siteId: number }>()
+        ).results;
     for (const { siteId } of sites) {
+      if (opts.more && !opts.more()) return results;
       const [urlsR, settingsR] = await content.batch([
         content
           .prepare('SELECT url FROM indexnow_queue WHERE site_id = ? ORDER BY url LIMIT ?')

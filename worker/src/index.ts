@@ -61,9 +61,17 @@ export default {
 
   async queue(batch, env, _ctx) {
     const { renderPostToStore } = await import('./public/invalidate');
+    const { Meter, meterEnv, RENDER_COST } = await import('./cron/budget');
+    // Same per-invocation budget as cron: a render that might not fit is retried by the next consumer run.
+    const meter = new Meter();
+    const m = meterEnv(env, meter);
     for (const msg of batch.messages) {
+      if (!meter.fits(RENDER_COST)) {
+        msg.retry({ delaySeconds: 5 });
+        continue;
+      }
       try {
-        if (msg.body.kind === 'render-post') await renderPostToStore(env, msg.body.siteId, msg.body.postId);
+        if (msg.body.kind === 'render-post') await renderPostToStore(m, msg.body.siteId, msg.body.postId);
         // sitemap / feed / indexnow / llms fan-out arrive with Phases 4–5.
         msg.ack();
       } catch (e) {

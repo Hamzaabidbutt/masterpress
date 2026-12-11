@@ -1,5 +1,5 @@
 /**
- * Indexes that may NOT start with site_id. Only cron/queue code may rely on them, via systemDal().
+ * Indexes that may NOT start with site_id. Only cron/queue code may rely on them, via SYSTEM_SQL (dal/system.ts).
  * Enforced by tests/worker/schema.test.ts.
  */
 export const CRON_INDEX_ALLOWLIST: ReadonlySet<string> = new Set([

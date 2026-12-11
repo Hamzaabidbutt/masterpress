@@ -1,31 +1,39 @@
 /**
  * Cron (ARCHITECTURE §1.5). Two triggers:
- *  - SCHEDULE_CRON (every 5 min): publish due scheduled posts, at most MAX_PUBLISH_PER_TICK per tick.
- *  - NIGHTLY_CRON: purge old trash, expired sessions/invites/throttle rows.
- * Cross-site reads go through systemDal (the only code allowed to use the cron-only indexes); every
- * write is re-scoped to one site with postsDal(siteId).
+ *  - SCHEDULE_CRON (every 5 min): `tick` — a priority dispatcher. Every binding call and fetch is metered
+ *    (cron/budget.ts) and each unit of work starts only if its worst-case cost still fits the tick budget,
+ *    so a busy network can never push one invocation over the free plan's 50 D1 queries / 50 fetches /
+ *    1,000 service calls. What doesn't fit simply waits for the next tick.
+ *  - NIGHTLY_CRON: purge old trash, 404 log, expired sessions/invites/throttle rows.
+ * Cross-site reads use SYSTEM_SQL (the cron-only indexes); every write is re-scoped to one site.
  */
 import { auditStatement } from '../auth/audit';
 import { batchWithBump } from '../core/publish-versions';
 import { scopesForPostChange } from '../core/versions';
-import { openDb, shardBinding } from '../db/client';
+import { shardBinding } from '../db/client';
 import { postsDal } from '../db/dal/posts';
-import { systemDal } from '../db/dal/system';
+import { SYSTEM_SQL } from '../db/dal/system';
 import type { Env } from '../env';
 import { enqueueRender, renderPostToStore } from '../public/invalidate';
-import { flushIndexNow } from '../seo/indexnow';
+import { flushIndexNow, INDEXNOW_SITE_COST, MAX_SITES_PER_TICK, SQL_INDEXNOW_SITES } from '../seo/indexnow';
+import { BudgetExceeded, type Fetcher, Meter, meterEnv, meterFetch, RENDER_COST, type Usage } from './budget';
+
+export { RENDER_COST };
 
 export const MAX_PUBLISH_PER_TICK = 10;
-/** Fallback renders per tick when the queue was unavailable (each render is a few ms of CPU). */
+/** Renders are a few ms of CPU each; the free plan allows ~10 ms per invocation. */
 export const MAX_RENDERS_PER_TICK = 3;
 export const TRASH_DAYS = 30;
 export const NOT_FOUND_DAYS = 90;
 const TRASH_PURGE_PER_RUN = 25;
 const SESSION_IDLE_SEC = 7 * 86400;
 
+/** One site's publish group: post_terms read, publish batch (+ bump), audit batch, + 1 per post (queue send or fallback insert). */
+const publishCost = (posts: number): Usage => ({ d1: 4 + posts, fetch: 0, internal: 4 + posts });
+
 export async function runCron(env: Env, cron: string, now: number) {
   if (cron === env.NIGHTLY_CRON) return nightly(env, now);
-  return publishScheduled(env, now);
+  return tick(env, now);
 }
 
 /** Content shards bound to this Worker: DB plus any DB_n. */
@@ -39,133 +47,273 @@ function groupBySite<T extends { siteId: number }>(rows: T[]): Map<number, T[]> 
   return m;
 }
 
-export async function publishScheduled(env: Env, now: number) {
-  // IndexNow first: URLs queued by this tick's publishing go out on the next tick (≤ 5 minutes).
-  const indexNow = (await flushIndexNow(env)).reduce((n, r) => n + r.sent, 0);
-  let budget = MAX_PUBLISH_PER_TICK;
-  let published = 0;
-  for (const shard of shards(env)) {
-    if (budget <= 0) break;
-    const content = shardBinding(env, shard);
-    const due = await systemDal(openDb(content, 'first-primary').db).dueScheduled(now, budget);
-    budget -= due.length;
-    for (const [siteId, rows] of groupBySite(due)) {
-      const p = postsDal(content, siteId);
-      const { results: links } = await content
-        .prepare(
-          'SELECT post_id AS postId, term_id AS termId FROM post_terms WHERE site_id = ? AND post_id IN (SELECT value FROM json_each(?))',
-        )
-        .bind(siteId, JSON.stringify(rows.map((r) => r.id)))
-        .all<{ postId: number; termId: number }>();
-      const scopes = new Set<string>();
-      for (const r of rows) {
-        const terms = links.filter((l) => l.postId === r.id).map((l) => l.termId);
-        for (const s of scopesForPostChange(r.type, [], terms)) scopes.add(s);
-      }
-      const { results } = await batchWithBump(
-        env.DB,
-        content,
-        siteId,
-        rows.flatMap((r) => p.publishDueStatements(r.id, now)),
-        { scopes: [...scopes] },
-        now,
-        shard === 'DB',
-      );
-      // Every 6th result is a post UPDATE; count the ones that actually flipped.
-      const flipped = rows.filter((_, i) => (results[i * 6]?.meta.changes ?? 0) > 0);
-      published += flipped.length;
-      if (flipped.length) {
-        await env.DB.batch(
-          flipped.map((r) =>
-            auditStatement(env.DB, {
-              siteId,
-              action: 'post.published',
-              entityType: r.type,
-              entityId: r.id,
-              meta: { by: 'schedule' },
-            }),
-          ),
-        );
-      }
-      for (const r of flipped) await enqueueRender(env, content, siteId, r.id, now);
-    }
-  }
-  const rendered = await drainRenderQueue(env, published ? 1 : MAX_RENDERS_PER_TICK);
-  return { published, rendered, indexNow };
+interface Due {
+  siteId: number;
+  id: number;
+  type: string;
+}
+interface Queued {
+  siteId: number;
+  task: string;
+  attempts: number;
+}
+interface Probe {
+  shard: string;
+  indexNow: number[];
+  due: Due[];
+  renders: Queued[];
 }
 
-/** render_queue holds renders the queue couldn't take (free-plan Queues budget, outages). */
-export async function drainRenderQueue(env: Env, limit: number) {
-  let done = 0;
-  for (const shard of shards(env)) {
-    if (done >= limit) break;
-    const content = shardBinding(env, shard);
-    const { results } = await content
-      .prepare('SELECT site_id AS siteId, task, attempts FROM render_queue ORDER BY enqueued_at LIMIT ?')
-      .bind(limit - done)
-      .all<{ siteId: number; task: string; attempts: number }>();
-    for (const r of results) {
-      const id = /^post:(\d+)$/.exec(r.task)?.[1];
-      let ok = true;
-      try {
-        if (id) await renderPostToStore(env, r.siteId, Number(id));
-      } catch (e) {
-        ok = r.attempts >= 4; // give up after 5 attempts; the page still renders on the next visit
-        console.error('render failed', r.siteId, r.task, (e as Error).message);
-      }
-      await content
-        .prepare(
-          ok
-            ? 'DELETE FROM render_queue WHERE site_id = ? AND task = ?'
-            : 'UPDATE render_queue SET attempts = attempts + 1 WHERE site_id = ? AND task = ?',
-        )
-        .bind(r.siteId, r.task)
-        .run();
-      done++;
+export interface TickOptions {
+  meter?: Meter;
+  fetcher?: Fetcher;
+  /** IndexNow POSTs only go out in production unless set. */
+  sendIndexNow?: boolean;
+}
+
+export interface TickResult {
+  published: number;
+  rendered: number;
+  indexNow: number;
+  /** Tasks that had work but no budget left this tick. */
+  deferred: string[];
+  errors: string[];
+  usage: Usage;
+}
+
+/**
+ * The 5-minute tick, in priority order: publish due posts, flush IndexNow, drain the render fallback
+ * queue. One batched probe per shard finds all three kinds of work (one D1 query per shard, not three).
+ */
+export async function tick(env: Env, now: number, opts: TickOptions = {}): Promise<TickResult> {
+  const meter = opts.meter ?? new Meter();
+  const m = meterEnv(env, meter);
+  const out: TickResult = {
+    published: 0,
+    rendered: 0,
+    indexNow: 0,
+    deferred: [],
+    errors: [],
+    usage: meter.used,
+  };
+  const run = async (name: string, f: () => Promise<void>) => {
+    try {
+      await f();
+    } catch (e) {
+      // A budget overrun means a cost estimate is wrong: stop the tick, never the platform limit.
+      if (e instanceof BudgetExceeded) out.deferred.push(name);
+      else out.errors.push(`${name}: ${(e as Error).message}`);
+      console.error('cron task failed', name, (e as Error).message);
     }
+  };
+  const defer = (name: string) => {
+    if (!out.deferred.includes(name)) out.deferred.push(name);
+    return false;
+  };
+
+  const probes: Probe[] = [];
+  await run('probe', async () => {
+    for (const shard of shards(m)) {
+      if (!meter.fits({ d1: 1, internal: 1 })) return void defer('probe');
+      const db = shardBinding(m, shard);
+      const [inr, due, rq] = await db.batch([
+        db.prepare(SQL_INDEXNOW_SITES).bind(MAX_SITES_PER_TICK),
+        db.prepare(SYSTEM_SQL.dueScheduled).bind(now, MAX_PUBLISH_PER_TICK),
+        db.prepare(SYSTEM_SQL.renderQueue).bind(MAX_RENDERS_PER_TICK),
+      ]);
+      probes.push({
+        shard,
+        indexNow: ((inr?.results ?? []) as Array<{ siteId: number }>).map((r) => r.siteId),
+        due: (due?.results ?? []) as unknown as Due[],
+        renders: (rq?.results ?? []) as unknown as Queued[],
+      });
+    }
+  });
+
+  await run('publish', async () => {
+    let left = MAX_PUBLISH_PER_TICK;
+    for (const p of probes) {
+      for (const [siteId, all] of groupBySite(p.due)) {
+        const rows = all.slice(0, left);
+        if (!rows.length) return;
+        if (!meter.fits(publishCost(rows.length))) return void defer('publish');
+        const flipped = await publishSite(m, p.shard, siteId, rows, now);
+        left -= rows.length;
+        out.published += flipped;
+      }
+    }
+  });
+
+  await run('indexnow', async () => {
+    const sites = new Map(probes.map((p) => [p.shard, p.indexNow]));
+    const res = await flushIndexNow(m, {
+      fetcher: meterFetch(meter, opts.fetcher),
+      send: opts.sendIndexNow,
+      sites,
+      more: () => meter.fits(INDEXNOW_SITE_COST) || defer('indexnow'),
+    });
+    out.indexNow = res.reduce((n, r) => n + r.sent, 0);
+  });
+
+  await run('render', async () => {
+    // A publish this tick already spent CPU; keep one render so the fallback queue still moves.
+    const limit = out.published ? 1 : MAX_RENDERS_PER_TICK;
+    const queued = probes.flatMap((p) => p.renders.map((r) => ({ ...r, shard: p.shard })));
+    out.rendered = await drainQueued(m, queued.slice(0, limit), meter, () => defer('render'));
+  });
+
+  return out;
+}
+
+/** Back-compat name for the 5-minute tick (tests, docs). */
+export const publishScheduled = tick;
+
+async function publishSite(env: Env, shard: string, siteId: number, rows: Due[], now: number) {
+  const content = shardBinding(env, shard);
+  const p = postsDal(content, siteId);
+  const { results: links } = await content
+    .prepare(
+      'SELECT post_id AS postId, term_id AS termId FROM post_terms WHERE site_id = ? AND post_id IN (SELECT value FROM json_each(?))',
+    )
+    .bind(siteId, JSON.stringify(rows.map((r) => r.id)))
+    .all<{ postId: number; termId: number }>();
+  const scopes = new Set<string>();
+  for (const r of rows) {
+    const terms = links.filter((l) => l.postId === r.id).map((l) => l.termId);
+    for (const s of scopesForPostChange(r.type, [], terms)) scopes.add(s);
+  }
+  const { results } = await batchWithBump(
+    env.DB,
+    content,
+    siteId,
+    rows.flatMap((r) => p.publishDueStatements(r.id, now)),
+    { scopes: [...scopes] },
+    now,
+    shard === 'DB',
+  );
+  // Every 6th result is a post UPDATE; count the ones that actually flipped.
+  const flipped = rows.filter((_, i) => (results[i * 6]?.meta.changes ?? 0) > 0);
+  if (flipped.length) {
+    await env.DB.batch(
+      flipped.map((r) =>
+        auditStatement(env.DB, {
+          siteId,
+          action: 'post.published',
+          entityType: r.type,
+          entityId: r.id,
+          meta: { by: 'schedule' },
+        }),
+      ),
+    );
+  }
+  for (const r of flipped) await enqueueRender(env, content, siteId, r.id, now);
+  return flipped.length;
+}
+
+async function drainQueued(
+  env: Env,
+  rows: Array<Queued & { shard: string }>,
+  meter: Meter | null,
+  onDefer: () => void,
+) {
+  let done = 0;
+  for (const r of rows) {
+    if (
+      meter &&
+      !meter.fits({ ...RENDER_COST, d1: RENDER_COST.d1 + 1, internal: RENDER_COST.internal + 1 })
+    ) {
+      onDefer();
+      break;
+    }
+    const content = shardBinding(env, r.shard);
+    const id = /^post:(\d+)$/.exec(r.task)?.[1];
+    let ok = true;
+    try {
+      if (id) await renderPostToStore(env, r.siteId, Number(id));
+    } catch (e) {
+      if (e instanceof BudgetExceeded) throw e;
+      ok = r.attempts >= 4; // give up after 5 attempts; the page still renders on the next visit
+      console.error('render failed', r.siteId, r.task, (e as Error).message);
+    }
+    await content
+      .prepare(
+        ok
+          ? 'DELETE FROM render_queue WHERE site_id = ? AND task = ?'
+          : 'UPDATE render_queue SET attempts = attempts + 1 WHERE site_id = ? AND task = ?',
+      )
+      .bind(r.siteId, r.task)
+      .run();
+    done++;
   }
   return done;
 }
 
-export async function nightly(env: Env, now: number) {
-  let purged = 0;
+/** render_queue holds renders the queue couldn't take (free-plan Queues budget, outages). */
+export async function drainRenderQueue(env: Env, limit: number, meter: Meter | null = null) {
+  const rows: Array<Queued & { shard: string }> = [];
   for (const shard of shards(env)) {
-    const content = shardBinding(env, shard);
-    const old = await systemDal(openDb(content, 'first-primary').db).expiredTrash(
-      now - TRASH_DAYS * 86400,
-      TRASH_PURGE_PER_RUN,
-    );
-    for (const [siteId, rows] of groupBySite(old)) {
-      const p = postsDal(content, siteId);
-      await content.batch(rows.flatMap((r) => p.destroyStatements(r)));
-      purged += rows.length;
-    }
+    if (rows.length >= limit) break;
+    const { results } = await shardBinding(env, shard)
+      .prepare(SYSTEM_SQL.renderQueue)
+      .bind(limit - rows.length)
+      .all<Queued>();
+    rows.push(...results.map((r) => ({ ...r, shard })));
   }
-  // 404 log: entries not seen for 90 days go (per site, on the site-first nf_recent index).
+  return drainQueued(env, rows, meter, () => {});
+}
+
+/**
+ * Nightly maintenance. Per shard: one trash probe, one purge batch for every site's expired posts, and
+ * one 404-log prune for all its sites, so the D1 query count grows with shards (≤ 10), not with sites.
+ */
+export async function nightly(env: Env, now: number, opts: { meter?: Meter } = {}) {
+  const meter = opts.meter ?? new Meter();
+  const m = meterEnv(env, meter);
+  let purged = 0;
   let notFound = 0;
-  const { results: siteRows } = await env.DB.prepare('SELECT id, shard FROM sites').all<{
+  const { results: siteRows } = await m.DB.prepare('SELECT id, shard FROM sites').all<{
     id: number;
     shard: string;
   }>();
-  for (const s of siteRows) {
-    try {
-      const r = await shardBinding(env, s.shard)
-        .prepare('DELETE FROM not_found_log WHERE site_id = ? AND last_seen < ?')
-        .bind(s.id, now - NOT_FOUND_DAYS * 86400)
-        .run();
-      notFound += r.meta.changes;
-    } catch (e) {
-      console.error('404 prune failed', s.id, (e as Error).message);
+  for (const shard of shards(m)) {
+    if (!meter.fits({ d1: 3, internal: 3 })) break;
+    const content = shardBinding(m, shard);
+    const { results: old } = await content
+      .prepare(SYSTEM_SQL.expiredTrash)
+      .bind(now - TRASH_DAYS * 86400, TRASH_PURGE_PER_RUN)
+      .all<{ siteId: number; id: number; parentId: number | null }>();
+    const destroy = [...groupBySite(old)].flatMap(([siteId, rows]) => {
+      const p = postsDal(content, siteId);
+      return rows.flatMap((r) => p.destroyStatements(r));
+    });
+    if (destroy.length) {
+      await content.batch(destroy);
+      purged += old.length;
+    }
+    // 404 log: entries not seen for 90 days go, per site on the site-first nf_recent index.
+    const ids = siteRows.filter((s) => s.shard === shard).map((s) => s.id);
+    if (ids.length) {
+      try {
+        const r = await content
+          .prepare(
+            'DELETE FROM not_found_log WHERE site_id IN (SELECT value FROM json_each(?)) AND last_seen < ?',
+          )
+          .bind(JSON.stringify(ids), now - NOT_FOUND_DAYS * 86400)
+          .run();
+        notFound += r.meta.changes;
+      } catch (e) {
+        console.error('404 prune failed', shard, (e as Error).message);
+      }
     }
   }
-  const [sessions, invites, throttle] = await env.DB.batch([
-    env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?1 OR last_seen_at < ?2').bind(
+  const [sessions, invites, throttle] = await m.DB.batch([
+    m.DB.prepare('DELETE FROM sessions WHERE expires_at < ?1 OR last_seen_at < ?2').bind(
       now,
       now - SESSION_IDLE_SEC,
     ),
-    env.DB.prepare('DELETE FROM invites WHERE expires_at < ?').bind(now - 7 * 86400),
+    m.DB.prepare('DELETE FROM invites WHERE expires_at < ?').bind(now - 7 * 86400),
     // Throttle windows are ≤ 1 h; burned WebAuthn challenges ("chal:") are only needed for their 5-minute life.
-    env.DB.prepare(
+    m.DB.prepare(
       "DELETE FROM auth_throttle WHERE window_start < ?1 OR (key >= 'chal:' AND key < 'chal;' AND window_start < ?2)",
     ).bind(now - 86400, now - 600),
   ]);
@@ -175,5 +323,6 @@ export async function nightly(env: Env, now: number) {
     sessions: sessions?.meta.changes ?? 0,
     invites: invites?.meta.changes ?? 0,
     throttle: throttle?.meta.changes ?? 0,
+    usage: meter.used,
   };
 }

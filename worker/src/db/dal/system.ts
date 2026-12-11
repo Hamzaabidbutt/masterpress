@@ -1,29 +1,15 @@
 /**
  * Cross-site queries for cron/queue code ONLY. Each uses one of the allowlisted cron indexes
- * (CRON_INDEX_ALLOWLIST) and returns site_id with every row so callers immediately re-scope via forSite().
+ * (CRON_INDEX_ALLOWLIST) and returns site_id with every row so callers immediately re-scope to one site.
+ * Raw SQL so the cron dispatcher can probe a shard for every kind of work in a single D1 batch.
  */
-import { and, asc, eq, lte } from 'drizzle-orm';
-import type { Db } from '../client';
-import { posts } from '../schema';
-
-export function systemDal(db: Db) {
-  return {
-    /** posts_sched */
-    dueScheduled: (now: number, limit = 50) =>
-      db
-        .select({ siteId: posts.siteId, id: posts.id, type: posts.type })
-        .from(posts)
-        .where(and(eq(posts.status, 'scheduled'), lte(posts.scheduledFor, now)))
-        .orderBy(asc(posts.scheduledFor))
-        .limit(limit),
-
-    /** posts_trashed */
-    expiredTrash: (before: number, limit = 50) =>
-      db
-        .select({ siteId: posts.siteId, id: posts.id, parentId: posts.parentId })
-        .from(posts)
-        .where(and(eq(posts.status, 'trash'), lte(posts.trashedAt, before)))
-        .orderBy(asc(posts.trashedAt))
-        .limit(limit),
-  };
-}
+export const SYSTEM_SQL = {
+  /** posts_sched — params (now, limit) */
+  dueScheduled:
+    "SELECT site_id AS siteId, id, type FROM posts WHERE status = 'scheduled' AND scheduled_for <= ? ORDER BY scheduled_for LIMIT ?",
+  /** posts_trashed — params (before, limit) */
+  expiredTrash:
+    "SELECT site_id AS siteId, id, parent_id AS parentId FROM posts WHERE status = 'trash' AND trashed_at <= ? ORDER BY trashed_at LIMIT ?",
+  /** render_queue_age — params (limit) */
+  renderQueue: 'SELECT site_id AS siteId, task, attempts FROM render_queue ORDER BY enqueued_at LIMIT ?',
+} as const;
