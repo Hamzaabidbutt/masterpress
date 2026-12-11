@@ -1,6 +1,7 @@
 /**
- * masterPress Worker entry. Phase 1: host routing, site resolution, version revalidation.
- * Public rendering (cache → R2 → D1) lands in Phase 2; admin API routes are mounted from ./api.
+ * masterPress Worker entry: host routing, site resolution, version revalidation, then either the admin
+ * app (ADMIN_HOST) or the public pipeline (cache → R2 → D1). Both are imported lazily so a cold start
+ * only evaluates the code its request needs.
  */
 
 import { envLookup, normalizeHost, resolveHost } from './core/site';
@@ -11,6 +12,11 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const host = normalizeHost(url.host);
+    if (url.pathname.startsWith('/_mp/media/')) {
+      // Local development only (MEDIA_HOST *.localhost): media through the Worker on any host.
+      const { devMediaResponse } = await import('./public/pipeline');
+      return devMediaResponse(env, url.pathname);
+    }
     if (host && host === normalizeHost(env.ADMIN_HOST)) {
       // Lazy: public cold starts never evaluate WebAuthn/Zod/Drizzle (ARCHITECTURE §7 startup budget).
       const { adminApp } = await import('./api');
@@ -42,10 +48,8 @@ export default {
       return new Response('Down for maintenance', { status: 503, headers: { 'retry-after': '600' } });
     }
 
-    // Phase 2 replaces this with the cache → R2 → render pipeline.
-    return new Response(`masterPress · ${site.name}`, {
-      headers: { 'content-type': 'text/plain; charset=utf-8', 'x-mp-cv': String(versions.cv) },
-    });
+    const { servePublic } = await import('./public/pipeline');
+    return servePublic(request, env, (p) => ctx.waitUntil(p), site, versions);
   },
 
   async scheduled(controller, env, _ctx) {
@@ -55,8 +59,17 @@ export default {
     console.log('cron', controller.cron, JSON.stringify(out));
   },
 
-  async queue(batch, _env, _ctx) {
-    // Phase 2: render-post / sitemap / feed fan-out.
-    batch.ackAll();
+  async queue(batch, env, _ctx) {
+    const { renderPostToStore } = await import('./public/invalidate');
+    for (const msg of batch.messages) {
+      try {
+        if (msg.body.kind === 'render-post') await renderPostToStore(env, msg.body.siteId, msg.body.postId);
+        // sitemap / feed / indexnow / llms fan-out arrive with Phases 4–5.
+        msg.ack();
+      } catch (e) {
+        console.error('queue task failed', JSON.stringify(msg.body), (e as Error).message);
+        msg.retry({ delaySeconds: 30 });
+      }
+    }
   },
 } satisfies ExportedHandler<Env, FanoutMessage>;

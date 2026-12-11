@@ -1,0 +1,78 @@
+/** Response helpers for public pages: hashes for CSP/ETag, security headers, keys. */
+import type { Env } from '../env';
+
+const hashCache = new Map<string, string>();
+
+/** base64 SHA-256 (for CSP 'sha256-…'). Inline CSS repeats across pages, so results are memoized. */
+export async function sha256b64(s: string): Promise<string> {
+  const hit = hashCache.get(s);
+  if (hit) return hit;
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+  let bin = '';
+  for (const b of d) bin += String.fromCharCode(b);
+  const out = btoa(bin);
+  if (hashCache.size > 500) hashCache.clear();
+  hashCache.set(s, out);
+  return out;
+}
+
+export async function strongEtag(body: string): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body)));
+  return `"${[...d.subarray(0, 12)].map((b) => b.toString(16).padStart(2, '0')).join('')}"`;
+}
+
+/**
+ * Public CSP: no script except the (hashed) speculation-rules JSON, the one inline style hashed, forms
+ * only to self, no framing, no plugins, no base tag tricks.
+ */
+export function cspFor(env: Pick<Env, 'ENVIRONMENT'>, styleHash: string, specHash: string | null): string {
+  const d = [
+    "default-src 'none'",
+    `style-src 'self' 'sha256-${styleHash}'`,
+    "img-src 'self' https: data:",
+    "font-src 'self'",
+    specHash ? `script-src 'sha256-${specHash}'` : "script-src 'none'",
+    "form-action 'self'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'",
+    "manifest-src 'self'",
+  ];
+  if (env.ENVIRONMENT === 'production') d.push('upgrade-insecure-requests');
+  return d.join('; ');
+}
+
+export function securityHeaders(h: Headers, env: Pick<Env, 'ENVIRONMENT'>): void {
+  h.set('x-content-type-options', 'nosniff');
+  h.set('referrer-policy', 'strict-origin-when-cross-origin');
+  h.set('permissions-policy', 'camera=(), microphone=(), geolocation=(), interest-cohort=()');
+  h.set('cross-origin-opener-policy', 'same-origin');
+  if (env.ENVIRONMENT === 'production')
+    h.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
+}
+
+/** Stored copy location. "/" → sites/1/html/index.html, "/a/b" → sites/1/html/a/b/index.html */
+export const htmlKey = (siteId: number, path: string) =>
+  `sites/${siteId}/html${path === '/' ? '' : path}/index.html`;
+
+/**
+ * Canonical request path: percent-decoded, no duplicate or trailing slashes. Returns null for paths
+ * that can't be a page (bad encoding, control characters, dot segments).
+ */
+export function canonicalPath(raw: string): string | null {
+  let p: string;
+  try {
+    p = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting control characters is the point
+  if (p.length > 1024 || /[\u0000-\u001f\u007f\\]/.test(p)) return null;
+  const segs = p.split('/').filter(Boolean);
+  if (segs.some((s) => s === '.' || s === '..')) return null;
+  return `/${segs.join('/')}`;
+}
+
+/** Search queries are normalized so trivially different spellings share one cache entry. */
+export function normalizeQuery(q: string | null): string {
+  return (q ?? '').trim().replace(/\s+/g, ' ').slice(0, 200);
+}

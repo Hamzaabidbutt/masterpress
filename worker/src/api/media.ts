@@ -6,6 +6,7 @@
  * hands the parts to R2, so an upload costs 1 Worker request and next to no CPU. Media is served from the
  * public bucket's custom domain (MEDIA_HOST) without invoking the Worker.
  */
+
 import { can } from '@masterpress/shared/auth';
 import {
   formatMime,
@@ -25,6 +26,7 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { batchWithBump } from '../core/publish-versions';
 import { type MediaRecord, mediaDal } from '../db/dal/media';
+import { mediaBase } from '../lib/media-url';
 import { clock } from '../lib/time';
 import { type AppEnv, audit, type Ctx, contentDb, readJson, requireCap, sameDb } from './context';
 
@@ -87,7 +89,7 @@ function randomHex(bytes: number) {
 
 /** Public URLs for a record (MEDIA_HOST custom domain on the public bucket). */
 function present(c: Ctx, r: MediaRecord) {
-  const base = `https://${c.env.MEDIA_HOST}/`;
+  const base = mediaBase(c.env);
   return {
     ...r,
     url: base + r.storageKey,

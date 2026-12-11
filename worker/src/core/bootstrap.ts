@@ -1,13 +1,16 @@
 /**
  * Default content model for a new site (WordPress-like): post + page types, category + tag
- * taxonomies, "Uncategorized", and baseline settings. Idempotent (INSERT OR IGNORE), one D1 batch.
+ * taxonomies, "Uncategorized", baseline settings and the Atlas "Blog" preset (header, footer,
+ * sidebars, menus). Idempotent for the model (INSERT OR IGNORE), one D1 batch.
  */
+import { PRESETS } from '@masterpress/theme-atlas/presets';
+import { Identity, Reading } from '@masterpress/theme-atlas/schema';
+import { presetStatements } from '../db/dal/appearance';
+
 export const DEFAULT_SETTINGS: Record<string, unknown> = {
-  'general.tagline': '',
   'permalinks.post': '/%postname%/',
-  'permalinks.trailingSlash': 'always',
-  'reading.postsPerPage': 10,
-  'reading.homepage': { kind: 'posts' },
+  reading: Reading.parse({}),
+  'site.identity': Identity.parse({}),
   'discussion.defaultCommentStatus': 'closed',
   'seo.titleTemplate': '%title% %sep% %site%',
   'seo.separator': '–',
@@ -49,5 +52,6 @@ export function bootstrapStatements(
         .bind(siteId, key, JSON.stringify(value), now),
     );
   }
+  s.push(...presetStatements(db, siteId, PRESETS.blog!, now, false));
   return s;
 }

@@ -12,8 +12,11 @@ import { openDb, shardBinding } from '../db/client';
 import { postsDal } from '../db/dal/posts';
 import { systemDal } from '../db/dal/system';
 import type { Env } from '../env';
+import { enqueueRender, renderPostToStore } from '../public/invalidate';
 
 export const MAX_PUBLISH_PER_TICK = 10;
+/** Fallback renders per tick when the queue was unavailable (each render is a few ms of CPU). */
+export const MAX_RENDERS_PER_TICK = 3;
 export const TRASH_DAYS = 30;
 const TRASH_PURGE_PER_RUN = 25;
 const SESSION_IDLE_SEC = 7 * 86400;
@@ -80,10 +83,44 @@ export async function publishScheduled(env: Env, now: number) {
           ),
         );
       }
-      // Phase 3: enqueue render-post + sitemap/feed fan-out for `flipped` (queue-render path).
+      for (const r of flipped) await enqueueRender(env, content, siteId, r.id, now);
     }
   }
-  return { published };
+  const rendered = await drainRenderQueue(env, published ? 1 : MAX_RENDERS_PER_TICK);
+  return { published, rendered };
+}
+
+/** render_queue holds renders the queue couldn't take (free-plan Queues budget, outages). */
+export async function drainRenderQueue(env: Env, limit: number) {
+  let done = 0;
+  for (const shard of shards(env)) {
+    if (done >= limit) break;
+    const content = shardBinding(env, shard);
+    const { results } = await content
+      .prepare('SELECT site_id AS siteId, task, attempts FROM render_queue ORDER BY enqueued_at LIMIT ?')
+      .bind(limit - done)
+      .all<{ siteId: number; task: string; attempts: number }>();
+    for (const r of results) {
+      const id = /^post:(\d+)$/.exec(r.task)?.[1];
+      let ok = true;
+      try {
+        if (id) await renderPostToStore(env, r.siteId, Number(id));
+      } catch (e) {
+        ok = r.attempts >= 4; // give up after 5 attempts; the page still renders on the next visit
+        console.error('render failed', r.siteId, r.task, (e as Error).message);
+      }
+      await content
+        .prepare(
+          ok
+            ? 'DELETE FROM render_queue WHERE site_id = ? AND task = ?'
+            : 'UPDATE render_queue SET attempts = attempts + 1 WHERE site_id = ? AND task = ?',
+        )
+        .bind(r.siteId, r.task)
+        .run();
+      done++;
+    }
+  }
+  return done;
 }
 
 export async function nightly(env: Env, now: number) {

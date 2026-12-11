@@ -1,0 +1,182 @@
+/**
+ * Render-time data contract between the Worker (or the admin preview) and the theme.
+ * Everything here is plain data, already loaded; the theme never does I/O.
+ */
+import type {
+  Conditions,
+  Customizer,
+  FooterData,
+  HeaderData,
+  HookData,
+  HookName,
+  Identity,
+  SidebarData,
+} from './schema';
+
+/** A responsive image. `avif`/`webp` are srcset strings of the browser-made variants. */
+export interface Img {
+  src: string;
+  width: number | null;
+  height: number | null;
+  alt: string;
+  avif?: string;
+  webp?: string;
+  /** Dominant colour placeholder (#rrggbb). */
+  lqip?: string | null;
+}
+
+export interface MenuNode {
+  label: string;
+  url: string;
+  target?: '_blank' | null;
+  rel?: string | null;
+  cls?: string | null;
+  children: MenuNode[];
+}
+
+export interface TermLink {
+  id: number;
+  name: string;
+  url: string;
+  count?: number;
+  depth?: number;
+}
+
+export interface AuthorInfo {
+  name: string;
+  url: string | null;
+  bio?: string | null;
+  avatar?: Img | null;
+}
+
+export interface PostCard {
+  id: number;
+  type: string;
+  title: string;
+  url: string;
+  excerpt: string;
+  /** Unix seconds. */
+  publishedAt: number;
+  updatedAt: number;
+  author: AuthorInfo | null;
+  image: Img | null;
+  terms: TermLink[];
+  readingMinutes: number;
+}
+
+export interface SinglePost extends PostCard {
+  html: string;
+  /** Headings with ids, for the TOC widget. */
+  headings: Array<{ level: number; id: string; text: string }>;
+  primaryTerm: TermLink | null;
+  ancestors: Array<{ title: string; url: string }>;
+  /** Per-post layout overrides (post meta `_mp_layout`). */
+  overrides: PostOverrides;
+}
+
+export interface PostOverrides {
+  hideHeader?: boolean;
+  hideFooter?: boolean;
+  hideTitle?: boolean;
+  sidebar?: 'default' | 'none' | 'left' | 'right';
+  sidebarName?: string;
+  width?: 'default' | 'normal' | 'narrow' | 'full';
+  transparentHeader?: boolean;
+}
+
+export interface Paging {
+  page: number;
+  totalPages: number;
+  /** URL of page 1 (page N is `${base}/page/N`). */
+  base: string;
+}
+
+export type PageContext =
+  | { kind: 'single'; post: SinglePost; isFront: boolean; prev: PostCard | null; next: PostCard | null }
+  | { kind: 'home'; posts: PostCard[]; paging: Paging; isFront: boolean; title: string }
+  | {
+      kind: 'archive';
+      archive: {
+        by: 'term' | 'type' | 'author';
+        title: string;
+        description: string;
+        termId?: number;
+        type?: string;
+      };
+      posts: PostCard[];
+      paging: Paging;
+    }
+  | { kind: 'search'; query: string; posts: PostCard[]; paging: Paging }
+  | { kind: '404' };
+
+export interface SiteInfo {
+  name: string;
+  lang: string;
+  /** IANA zone for displayed dates. */
+  timezone: string;
+  /** https://host — for canonical/og URLs. */
+  origin: string;
+  identity: Identity;
+  logo: Img | null;
+  /** Site icon URL (favicon), if set. */
+  icon: string | null;
+  /** Hashed stylesheet path served as a free static asset. */
+  cssHref: string;
+}
+
+export interface Part<T> {
+  id: number;
+  name: string;
+  conditions: Conditions;
+  priority: number;
+  data: T;
+  hook?: HookName | null;
+}
+
+/** Everything that only changes when `render_generation` changes (cached per isolate per gen). */
+export interface ThemeData {
+  site: SiteInfo;
+  customizer: Customizer;
+  headers: Part<HeaderData>[];
+  footers: Part<FooterData>[];
+  sidebars: Part<SidebarData>[];
+  hooks: Part<HookData>[];
+  /** Menus by location handle and by `menu-<id>`. */
+  menus: Record<string, MenuNode[]>;
+}
+
+/** Listing data requested by the chosen layout (recent posts widgets, term lists, related posts). */
+export interface Needs {
+  recent: Array<{ postType: string; count: number }>;
+  terms: string[];
+  related: number;
+}
+
+export interface NeedsData {
+  /** Keyed `${postType}:${count}`. */
+  recent: Record<string, PostCard[]>;
+  terms: Record<string, TermLink[]>;
+  related: PostCard[];
+}
+
+export interface RenderInput {
+  theme: ThemeData;
+  ctx: PageContext;
+  data: NeedsData;
+  /** Request path (canonical, no trailing slash except "/"), for aria-current and canonical. */
+  path: string;
+  /** SEO head fields (Phase 4 extends this). */
+  head: HeadInfo;
+  /** Inline <style> body for customizer variables (the caller hashes it for CSP). */
+  inlineCss: string;
+  /** Inline speculation-rules JSON or null. */
+  speculation: string | null;
+}
+
+export interface HeadInfo {
+  title: string;
+  description: string;
+  canonical: string | null;
+  robots: string | null;
+  ogImage: string | null;
+}

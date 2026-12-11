@@ -53,6 +53,19 @@
           }
         }
       }
+    },
+    {
+      "includes": ["themes/**/*.css"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noDescendingSpecificity": "off"
+          },
+          "complexity": {
+            "noImportantStyles": "off"
+          }
+        }
+      }
     }
   ],
   "css": {

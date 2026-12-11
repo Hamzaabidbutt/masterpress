@@ -1,0 +1,26 @@
+{
+  "name": "@masterpress/theme-atlas",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Atlas: masterPress's builder theme. Isomorphic (no Worker APIs) so the admin renders live previews with the same code.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./schema": "./src/schema.ts",
+    "./presets": "./src/presets/index.ts",
+    "./css": "./src/css-manifest.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "build:css": "tsx ../../scripts/build-theme-css.ts"
+  },
+  "dependencies": {
+    "@masterpress/shared": "workspace:*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.0"
+  }
+}

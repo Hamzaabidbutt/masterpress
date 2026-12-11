@@ -3,21 +3,24 @@
  *
  * Save path (ARCHITECTURE §1.4): validate the envelope + one walk over the content, a few indexed reads,
  * then ONE D1 batch with the row, revision, meta, terms, SEO, FTS, links, redirects and the version bump.
- * Rendering to R2 and publish fan-out (sitemaps, feeds) are Phase 3.
+ * After the batch: the post's stored public page is deleted and a render is queued (public/invalidate.ts).
  */
 import { type Actor, can, canOnPost } from '@masterpress/shared/auth';
 import { ContentError } from '@masterpress/shared/blocks';
 import { buildPostPath, isReservedPath, referencedIds, validateMeta } from '@masterpress/shared/content';
 import { MAX_BODY_BYTES, type PreparedSave, prepareSave } from '@masterpress/shared/publish';
 import { type PostSave, PostStatus } from '@masterpress/shared/schemas';
+import { slugify } from '@masterpress/shared/util';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { type BumpOpts, batchWithBump } from '../core/publish-versions';
 import { scopesForPostChange } from '../core/versions';
+import { appearanceDal } from '../db/dal/appearance';
 import { modelDal } from '../db/dal/model';
 import { type LinkRow, type PostRecord, type PostRef, postsDal, urlHash } from '../db/dal/posts';
 import { clock } from '../lib/time';
+import { dropStored, enqueueRender } from '../public/invalidate';
 import { type AppEnv, audit, type Ctx, contentDb, readJson, readText, sameDb } from './context';
 
 export const postRoutes = new Hono<AppEnv>();
@@ -83,6 +86,39 @@ async function setting<T>(c: Ctx, key: string, fallback: T): Promise<T> {
     .bind(c.get('site').id, key)
     .first<{ value: string }>();
   return r ? (JSON.parse(r.value) as T) : fallback;
+}
+
+/**
+ * Public author record (name + URL slug) for the post's author, created on first publish. Returns
+ * null when the row exists. Slugs are unique per site; a taken slug gets the user id appended.
+ */
+async function authorStatement(c: Ctx, userId: number, now: number): Promise<D1PreparedStatement | null> {
+  const db = contentDb(c);
+  const siteId = c.get('site').id;
+  const have = await db
+    .prepare('SELECT 1 AS x FROM authors WHERE site_id = ? AND user_id = ?')
+    .bind(siteId, userId)
+    .first();
+  if (have) return null;
+  const u = await c
+    .get('cdb')
+    .prepare('SELECT display_name AS name, email FROM users WHERE id = ?')
+    .bind(userId)
+    .first<{ name: string; email: string }>();
+  const name = u?.name?.trim() || u?.email.split('@')[0] || `Author ${userId}`;
+  let slug = slugify(name, 60) || `author-${userId}`;
+  if (
+    await db
+      .prepare('SELECT 1 AS x FROM authors WHERE site_id = ? AND author_slug = ?')
+      .bind(siteId, slug)
+      .first()
+  )
+    slug = `${slug}-${userId}`;
+  return db
+    .prepare(
+      'INSERT OR IGNORE INTO authors (site_id, user_id, author_slug, display_name, created_at) VALUES (?, ?, ?, ?, ?)',
+    )
+    .bind(siteId, userId, slug, name, now);
 }
 
 async function isMember(c: Ctx, userId: number) {
@@ -376,12 +412,27 @@ async function savePost(c: Ctx, prepared: PreparedSave, existing: PostRecord | n
   }
   if (isPublic && path) stmts.push(p.indexNow(path, now));
   else if (wasPublic && oldPath) stmts.push(p.indexNow(oldPath, now));
+  if (isPublic || status === 'scheduled') {
+    const a = await authorStatement(c, authorId, now);
+    if (a) stmts.push(a);
+  }
 
+  // Menus show live titles/URLs and hierarchical moves rewrite descendants' paths: those changes
+  // re-render every page (generation bump) instead of tracking menu membership per page.
+  const movedTree = redirected && !!typeRow.hierarchical && oldPath !== path;
+  const visibleChange =
+    existing &&
+    (wasPublic || isPublic) &&
+    (wasPublic !== isPublic || oldPath !== path || existing.title !== row.title);
+  const inMenu = visibleChange
+    ? !!(await appearanceDal(contentDb(c), site.id).postInMenu(existing.id))
+    : false;
   const bump: BumpOpts | null =
     isPublic || wasPublic
       ? {
           scopes: scopesForPostChange(type, wasPublic ? before : [], isPublic ? termIds : []),
           config: redirected,
+          generation: inMenu || movedTree,
         }
       : redirected
         ? { config: true }
@@ -390,6 +441,10 @@ async function savePost(c: Ctx, prepared: PreparedSave, existing: PostRecord | n
   const { results } = await commit(c, stmts, bump);
   const saved = results[rowIndex]?.results[0] as SaveOutcome['post'] | undefined;
   if (!saved) throw bad('Post not found', 404);
+  if (wasPublic || isPublic) {
+    await dropStored(c.env, site.id, [wasPublic ? oldPath : null, isPublic ? saved.path : null]);
+    if (isPublic) c.executionCtx.waitUntil(enqueueRender(c.env, contentDb(c), site.id, saved.id, now));
+  }
 
   await audit(c, {
     siteId: site.id,
@@ -626,11 +681,13 @@ postRoutes.post('/posts/:id/trash', async (c) => {
   stmts.push(p.clearLinks(post.id), p.deleteAutosave(post.id, c.get('user')!.userId));
   if (termIds.length) stmts.push(p.recountTerms(termIds));
   if (wasPublic && post.path) stmts.push(p.indexNow(post.path, now));
+  const inMenu = wasPublic && !!(await appearanceDal(contentDb(c), c.get('site').id).postInMenu(post.id));
   const { results } = await commit(
     c,
     stmts,
-    wasPublic ? { scopes: scopesForPostChange(post.type, termIds, []) } : null,
+    wasPublic ? { scopes: scopesForPostChange(post.type, termIds, []), generation: inMenu } : null,
   );
+  if (wasPublic) await dropStored(c.env, c.get('site').id, [post.path]);
   await audit(c, {
     siteId: c.get('site').id,
     action: 'post.trash',
