@@ -64,7 +64,14 @@ export function Layout({ children }: { children: ReactNode }) {
               <NavLink href="/media">Media</NavLink>
               <NavLink href="/terms/category">Categories</NavLink>
               <NavLink href="/terms/post_tag">Tags</NavLink>
+              {can('theme.manage') && (
+                <>
+                  <NavLink href="/appearance">Appearance</NavLink>
+                  <NavLink href="/menus">Menus</NavLink>
+                </>
+              )}
               {can('settings.manage') && <NavLink href="/content-types">Content types</NavLink>}
+              {can('settings.manage') && <NavLink href="/settings/reading">Reading</NavLink>}
               {can('users.manage') && <NavLink href="/members">Members</NavLink>}
             </>
           )}

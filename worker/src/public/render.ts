@@ -404,8 +404,7 @@ export async function renderPath(
   return finish(ctx, {
     title: seo?.title || titleBase,
     description:
-      seo?.description ||
-      (ctx.kind === 'single' ? ctx.post.excerpt : ctx.kind === 'home' ? st.theme.site.identity.tagline : ''),
+      seo?.description || fallbackDescription(ctx, site.name, st.theme.site.identity.tagline, page),
     canonical: seo?.canonical || origin + path,
     robots: robotsOf(seo?.robots) ?? (ctx.kind === 'search' ? 'noindex, follow' : null),
     ogImage,
@@ -501,6 +500,26 @@ export async function renderPath(
 }
 
 /** h2/h3 with ids, from the stored HTML (cheap regex; the walker emits a fixed shape). */
+/** Every indexable page gets a meta description: the SEO field, else one derived from the page. */
+function fallbackDescription(ctx: PageContext, siteName: string, tagline: string, page: number): string {
+  const paged = page > 1 ? ` Page ${page}.` : '';
+  switch (ctx.kind) {
+    case 'single':
+      return ctx.post.excerpt || `${ctx.post.title} – ${siteName}`;
+    case 'home':
+      return `${tagline || `The latest posts from ${siteName}.`}${paged}`;
+    case 'archive': {
+      const d = ctx.archive.description.trim();
+      const by = ctx.archive.by === 'author' ? `Posts by ${ctx.archive.title}` : `${ctx.archive.title}`;
+      return `${d || `${by} on ${siteName}.`}${paged}`;
+    }
+    case 'search':
+      return `Search ${siteName}.`;
+    default:
+      return '';
+  }
+}
+
 export function headingsOf(html: string): SinglePost['headings'] {
   const out: SinglePost['headings'] = [];
   for (const m of html.matchAll(/<h([2-4]) id="([^"]+)">(.*?)<\/h\1>/g)) {

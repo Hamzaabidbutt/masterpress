@@ -61,23 +61,29 @@ Date: 2026-12-10. Target: Cloudflare Workers **Free** plan, Wrangler v4, `compat
 1. Resolve site by Host
      isolate Map → KV "host:<hostname>" + "site:<id>" (static config) → D1 fallback (never writes KV on a page view)
      versions {cv, lv{…}, gen}: isolate copy, revalidated from D1 in the background at most every 30 s (§1.3)
-2. Normalize URL: trailing-slash policy (per site, default "always"), lowercase host, strip utm_* / fbclid / gclid
-   from the cache key, 301 to primary domain if request came via an alias domain.
-3. Redirects: in-isolate compiled map (exact Map + ordered regex list), loaded from R2
-   "sites/<id>/redirects.json" when site.config_version changes. Zero D1.
+2. Normalize URL: canonical paths have NO trailing slash ("/x/" and "//x" 301 to "/x"; rev 4), lowercase host,
+   strip utm_* / fbclid / gclid from the cache key, 301 to primary domain if request came via an alias domain.
+3. Redirects: resolved inside the render batch (exact match + longest prefix), so a cached page never pays for
+   them and a redirect response is itself edge-cached (rev 4). A compiled in-isolate map from R2 is only worth
+   adding if a site holds thousands of regex redirects (Phase 4 redirect manager).
 4. Edge cache: caches.default.match(key = normalized URL)
      HIT and entry.cv >= isolate.cv → serve (304 if If-None-Match matches ETag).                  ◄ no D1, no R2
        (>= not ==: the isolate's copy of cv can lag behind a page rendered elsewhere; a NEWER page is never "stale")
      HIT and entry.cv <  isolate.cv → serve stale NOW, ctx.waitUntil(refresh)                     ◄ stale-while-revalidate
-       refresh is de-duplicated per isolate (in-flight Set + 10 s cooldown per key), so it can never loop
+       refresh is de-duplicated per isolate (in-flight Set + 10 s cooldown per key AND target cv), so it can
+       never loop, and a newer publish is never held back by the cooldown of an older refresh
 5. MISS → R2 STORE "sites/<id>/html/<path>/index.html" (custom metadata: etag, gen, deps, cv)
      fresh (gen and every recorded dependency version >= site's) → serve + waitUntil(cache.put)
      stale → serve stale + waitUntil(re-render → R2 put → cache.put)
    Every stored copy is stamped with the versions *read from D1 at render time*, never with the isolate's
    possibly-older copy, so stamps only move forward.
-6. R2 MISS → render from D1 (Sessions API, "first-unconstrained" → nearest read replica)
+6. R2 MISS → render from D1 (Sessions API, "first-primary": a render that is written to R2 must not be
+     built from a lagging replica, or a fresh stamp could cover old content)
      → serve + waitUntil(R2 put + cache.put)
-     404 → theme 404 page, cached 60 s, throttled 404 log write (see §6.4)
+     404 → theme 404 page, cached 60 s, never stored in R2, throttled 404 log write (see §6.4)
+     search results → edge-cached per normalized query, never stored in R2, noindex
+Browser copies: `Cache-Control: public, max-age=60, stale-while-revalidate=600` with a strong ETag (304s).
+Visitors therefore see a change within ~30 s (isolate version revalidation) + up to 60 s (their own cache).
 ```
 
 **Deviation from the brief, for your approval:** the brief says cache key = URL + content version. I propose key = URL only, with the version stored in a response header (`x-mp-cv`) and compared on read. Same instant invalidation, but it enables true stale-while-revalidate: after a publish, the first visitor per datacenter gets the previous copy instantly while the new one is fetched in the background, and nobody ever waits on a render except for a never-rendered URL. (With version-in-key, every page in every datacenter becomes a cold miss after each publish.)
@@ -805,3 +811,18 @@ Still open (not blocking; config only):
   6. Publish CPU strategy (single-pass walker, no minify pass), benchmark gate moved to Phase 1, queue-render fallback.
   7. Theme changed to the Atlas builder theme (header/footer/sidebar/hooks builder + customizer) with Blog and Business presets.
 - **rev 3 (2026-12-10)** — approved: passkeys only, `/xx/` path-prefix multilingual, 5-minute cron.
+- **rev 4 (2026-12-11)** — Phase 3 implementation notes:
+  1. **No trailing slash** on canonical URLs, for every site (the per-site setting was dropped): one URL shape
+     means one cache key and one R2 object per page. `/x/` 301s to `/x`.
+  2. Redirects resolve in the render batch (only on misses), not from an R2-compiled map.
+  3. Renders that are stored read from the D1 primary (`first-primary`).
+  4. Refresh de-duplication is keyed by page and target content version.
+  5. Admin HTML blocks (header/footer elements, widgets, hooks) are stored as editor JSON plus walker-rendered
+     HTML; the server always re-renders them, so client-sent HTML is never trusted.
+  6. Theme CSS is one hashed static asset (`/_mp/t/atlas.<hash>.css`, immutable, free to serve) plus a small
+     inline critical block (customizer variables + layout), allowed by its CSP hash.
+  7. Public CSP adds `connect-src 'self'` (no page script can run; it lets audit tools fetch `/robots.txt`).
+     A minimal `/robots.txt` is served without D1; Phase 4 adds the sitemap line.
+  8. Local media: when `MEDIA_HOST` is a `*.localhost` name outside production, media URLs are `/_mp/media/<key>`,
+     served from R2 by the Worker on any host (production serves `MEDIA_HOST` from R2 directly).
+  9. Lighthouse (mobile, simulated throttling) scores 100/100/100/100 on both presets in `pnpm e2e`.

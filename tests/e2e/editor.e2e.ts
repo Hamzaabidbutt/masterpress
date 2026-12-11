@@ -2,7 +2,9 @@
  * End-to-end editor flow against a real `wrangler dev` (local D1/R2/KV in a throwaway directory):
  * invite → passkey registration (CDP virtual authenticator) → create site → write a post with a heading
  * and an uploaded image (encoded to AVIF/WebP in the browser) → publish → reload → sign out → passkey
- * sign-in. Fails on any page error or CSP violation.
+ * sign-in; then the Phase 3 public-site and appearance checks in ./site.ts (zero JS, axe, keyboard and
+ * no-JS menus, customizer/hooks/menus/presets reaching the site, Lighthouse). Fails on any page error
+ * or CSP violation. E2E_LIGHTHOUSE=0 skips Lighthouse.
  *
  *   pnpm --filter @masterpress/tests e2e          (needs `pnpm build` first and a Playwright Chromium)
  */
@@ -13,6 +15,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { buildInvite } from '../../scripts/lib/invite-sql';
+import { siteChecks } from './site';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright') as typeof import('playwright');
@@ -146,6 +149,7 @@ async function main() {
     await page.getByRole('link', { name: 'Sites & invites' }).click();
     await page.fill('#s-name', 'E2E Blog');
     await page.fill('#s-handle', 'e2e-blog');
+    await page.fill('#s-host', 'blog.localhost');
     await page.getByRole('button', { name: 'Create site' }).click();
     await page.getByRole('cell', { name: 'E2E Blog' }).waitFor();
 
@@ -187,13 +191,38 @@ async function main() {
     if ((await page.locator('#title').inputValue()) !== 'Hello from Playwright')
       throw new Error('title lost');
 
+    // Phase 3: the public site and the appearance admin (Lighthouse needs Chromium's debugging port).
+    const lhPort = process.env.E2E_LIGHTHOUSE === '0' ? null : 9333;
+    const lhBrowser = lhPort ? await chromium.launch({ args: [`--remote-debugging-port=${lhPort}`] }) : null;
+    let scores: Record<string, Record<string, number>> = {};
+    try {
+      scores = await siteChecks(
+        {
+          browser,
+          admin: page,
+          origin: `http://blog.localhost:${PORT}`,
+          postPath: '/hello-from-playwright',
+          step,
+          problems,
+        },
+        lhPort,
+      );
+    } finally {
+      await lhBrowser?.close();
+    }
+    for (const [name, s] of Object.entries(scores)) {
+      console.log(`    lighthouse ${name}: ${JSON.stringify(s)}`);
+      const low = Object.entries(s).filter(([k, v]) => v < (k === 'performance' ? 95 : 100));
+      if (low.length) problems.push(`lighthouse ${name} below target: ${JSON.stringify(low)}`);
+    }
+
     step('signing out and back in with the passkey');
     await page.getByRole('button', { name: 'Sign out' }).click();
     await page.getByRole('button', { name: 'Sign in with a passkey' }).click();
     await page.getByRole('link', { name: 'Hello from Playwright' }).waitFor();
 
     if (problems.length) throw new Error(`Browser problems:\n${problems.join('\n')}`);
-    console.log('e2e: editor flow passed');
+    console.log('e2e: editor and site flows passed');
   } catch (e) {
     console.error(devLog.split('\n').slice(-40).join('\n'));
     if (problems.length) console.error(problems.join('\n'));

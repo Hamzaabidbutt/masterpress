@@ -7,18 +7,18 @@
     "node": ">=22.12"
   },
   "scripts": {
-    "dev": "pnpm --filter @masterpress/admin build && pnpm --filter @masterpress/worker dev",
-    "build": "pnpm --filter @masterpress/admin build && pnpm --filter @masterpress/worker build",
+    "dev": "pnpm --filter @masterpress/theme-atlas build:css && pnpm --filter @masterpress/admin build && pnpm --filter @masterpress/worker dev",
+    "build": "pnpm --filter @masterpress/theme-atlas build:css && pnpm --filter @masterpress/admin build && pnpm --filter @masterpress/worker build",
     "typecheck": "pnpm -r typecheck && tsc -p scripts/tsconfig.json",
     "lint": "biome check .",
     "format": "biome format --write .",
     "test": "pnpm -r test",
-    "e2e": "pnpm --filter @masterpress/admin build && pnpm --filter @masterpress/tests e2e",
+    "e2e": "pnpm --filter @masterpress/theme-atlas build:css && pnpm --filter @masterpress/admin build && pnpm --filter @masterpress/tests e2e",
     "bench": "pnpm --filter @masterpress/shared bench",
     "bootstrap": "tsx scripts/setup.ts",
     "invite": "tsx scripts/invite.ts",
     "waf": "tsx scripts/waf.ts",
-    "deploy": "pnpm --filter @masterpress/admin build && pnpm --filter @masterpress/worker deploy",
+    "deploy": "pnpm --filter @masterpress/theme-atlas build:css && pnpm --filter @masterpress/admin build && pnpm --filter @masterpress/worker deploy",
     "dev:admin": "pnpm --filter @masterpress/admin watch"
   },
   "devDependencies": {

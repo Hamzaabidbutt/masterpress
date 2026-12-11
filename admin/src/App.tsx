@@ -16,6 +16,9 @@ const ContentTypes = lazy(() => import('./routes/ContentTypes'));
 const Members = lazy(() => import('./routes/Members'));
 const Network = lazy(() => import('./routes/Network'));
 const Account = lazy(() => import('./routes/Account'));
+const Appearance = lazy(() => import('./routes/Appearance'));
+const Menus = lazy(() => import('./routes/Menus'));
+const Reading = lazy(() => import('./routes/Reading'));
 
 export function App() {
   const { me, loading, site } = useSession();
@@ -59,6 +62,9 @@ export function App() {
                       </Route>
                       <Route path="/content-types" component={ContentTypes} />
                       <Route path="/members" component={Members} />
+                      <Route path="/appearance" component={Appearance} />
+                      <Route path="/menus" component={Menus} />
+                      <Route path="/settings/reading" component={Reading} />
                       <Route>
                         <Empty>Page not found.</Empty>
                       </Route>

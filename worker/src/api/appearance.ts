@@ -260,6 +260,12 @@ async function checkReading(c: Ctx, r: Reading) {
   if (results.length !== ids.length) throw bad('Choose a published page');
 }
 
+appearanceRoutes.get('/settings/reading', requireCap('settings.manage'), async (c) => {
+  const { results } = await dal(c).getSettings(['reading']);
+  const r = Reading.safeParse(results[0] ? json<unknown>(results[0].value, {}) : {});
+  return c.json({ reading: r.success ? r.data : Reading.parse({}) });
+});
+
 appearanceRoutes.put('/settings/reading', requireCap('settings.manage'), async (c) => {
   const input = await readJson(c, Reading);
   await checkReading(c, input);

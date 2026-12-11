@@ -106,6 +106,7 @@ describe('public pipeline', () => {
     expect(first.body).toContain('<!doctype html>');
     expect(first.body).toContain('Hello World');
     expect(first.body).toContain('<title>Pipeline Blog</title>');
+    expect(first.body).toContain('<meta name="description" content="The latest posts from Pipeline Blog.">');
     expect(first.res.headers.get('content-security-policy')).toMatch(
       /style-src 'self' 'sha256-[A-Za-z0-9+/=]+'/,
     );
@@ -234,6 +235,9 @@ describe('public pipeline', () => {
     expect(nm.body).toBe('');
     expect((await get('/hello-world', { method: 'POST' })).res.status).toBe(405);
     expect((await get('/_mp/anything')).res.status).toBe(404);
+    const robots = await get('/robots.txt');
+    expect(robots.res.status).toBe(200);
+    expect(robots.body).toBe('User-agent: *\nAllow: /\nDisallow: /search\nDisallow: /admin\n');
   });
 
   it('old URLs redirect after a slug change; trashed posts 404', async () => {

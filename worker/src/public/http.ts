@@ -31,6 +31,9 @@ export function cspFor(env: Pick<Env, 'ENVIRONMENT'>, styleHash: string, specHas
     `style-src 'self' 'sha256-${styleHash}'`,
     "img-src 'self' https: data:",
     "font-src 'self'",
+    // No page script can run (script-src is hash-only), so this only lets audit tools such as Lighthouse
+    // fetch /robots.txt from the page's context.
+    "connect-src 'self'",
     specHash ? `script-src 'sha256-${specHash}'` : "script-src 'none'",
     "form-action 'self'",
     "base-uri 'none'",

@@ -47,6 +47,7 @@ export async function servePublic(
     return new Response('Method not allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
   }
   if (url.pathname.startsWith('/_mp/')) return plain(404, 'Not found');
+  if (url.pathname === '/robots.txt') return robotsTxt();
 
   const path = canonicalPath(url.pathname);
   if (!path) return plain(400, 'Bad request');
@@ -231,6 +232,13 @@ function toClient(res: Response, req: Request, state: string): Response {
     return new Response(null, { status: 304, headers: h });
   }
   return new Response(req.method === 'HEAD' ? null : res.body, { status, headers: h });
+}
+
+/** Static rules, no D1. Phase 4 adds the Sitemap line. Search results are an infinite URL space. */
+function robotsTxt(): Response {
+  return new Response('User-agent: *\nAllow: /\nDisallow: /search\nDisallow: /admin\n', {
+    headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=3600' },
+  });
 }
 
 function plain(status: number, text: string): Response {
