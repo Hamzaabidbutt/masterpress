@@ -8,6 +8,7 @@ import { memberRoutes } from './members';
 import { modelRoutes } from './model';
 import { networkRoutes } from './network';
 import { postRoutes } from './posts';
+import { serveShell } from './shell';
 
 export type { AppEnv } from './context';
 
@@ -26,6 +27,11 @@ siteRoutes.route('/', modelRoutes);
 siteRoutes.route('/', postRoutes);
 siteRoutes.route('/', mediaRoutes);
 adminApp.route('/api/v1/site', siteRoutes);
+
+// SPA: every client-side route under /admin/ gets the same shell.
+adminApp.get('/', (c) => c.redirect('/admin/', 302));
+adminApp.get('/admin', (c) => c.redirect('/admin/', 301));
+adminApp.get('/admin/*', serveShell);
 
 adminApp.notFound((c) => c.json({ error: 'Not found' }, 404));
 adminApp.onError((err, c) => {

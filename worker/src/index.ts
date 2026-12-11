@@ -17,6 +17,11 @@ export default {
       return adminApp.fetch(request, env, ctx);
     }
 
+    // The admin lives on ADMIN_HOST only (passkeys are bound to it).
+    if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) {
+      return Response.redirect(`https://${normalizeHost(env.ADMIN_HOST) ?? env.ADMIN_HOST}/admin/`, 302);
+    }
+
     const site = await resolveHost(envLookup(env), url.host);
     if (!site) return new Response('Unknown site', { status: 404, headers: { 'cache-control': 'no-store' } });
 

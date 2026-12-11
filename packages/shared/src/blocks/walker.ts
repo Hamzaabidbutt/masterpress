@@ -94,7 +94,7 @@ const CALLOUT_VARIANTS = new Set(['info', 'note', 'success', 'warning', 'danger'
 const REL_TOKENS = new Set(['nofollow', 'sponsored', 'ugc', 'noopener', 'noreferrer']);
 const LANG_RE = /^[a-z0-9+#-]{1,20}$/i;
 const VIDEO_ID_RE = /^[\w-]{4,32}$/;
-const SRCSET_RE = /^[\w\-./:,%?=& ]{1,2000}$/;
+const SRCSET_RE = /^[\w\-./:,%?=&() ]{1,2000}$/; // srcset or sizes (media conditions need parentheses)
 const MAX_TEXT = 100_000;
 
 function intAttr(v: unknown, min: number, max: number): number | null {

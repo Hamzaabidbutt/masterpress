@@ -1,0 +1,127 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --color-brand: #2563eb;
+}
+
+/* Editor content (ProseMirror). Tiptap's injected CSS is disabled (CSP: no inline <style>). */
+.ProseMirror {
+  outline: none;
+  min-height: 24rem;
+  line-height: 1.7;
+}
+.ProseMirror > * + * {
+  margin-top: 0.85em;
+}
+.ProseMirror h2 {
+  font-size: 1.5rem;
+  font-weight: 700;
+}
+.ProseMirror h3 {
+  font-size: 1.25rem;
+  font-weight: 650;
+}
+.ProseMirror h4 {
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+.ProseMirror ul {
+  list-style: disc;
+  padding-left: 1.5rem;
+}
+.ProseMirror ol {
+  list-style: decimal;
+  padding-left: 1.5rem;
+}
+.ProseMirror blockquote {
+  border-left: 3px solid #d4d4d8;
+  padding-left: 1rem;
+  color: #52525b;
+}
+.ProseMirror pre {
+  background: #18181b;
+  color: #f4f4f5;
+  padding: 0.75rem 1rem;
+  border-radius: 0.5rem;
+  font-size: 0.875rem;
+  overflow-x: auto;
+}
+.ProseMirror code {
+  background: #f4f4f5;
+  padding: 0.1em 0.3em;
+  border-radius: 0.25rem;
+  font-size: 0.9em;
+}
+.ProseMirror pre code {
+  background: none;
+  padding: 0;
+}
+.ProseMirror a {
+  color: var(--color-brand);
+  text-decoration: underline;
+}
+.ProseMirror mark {
+  background: #fef08a;
+}
+.ProseMirror img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.375rem;
+}
+.ProseMirror img.ProseMirror-selectednode {
+  outline: 3px solid var(--color-brand);
+}
+.ProseMirror hr {
+  border-color: #e4e4e7;
+}
+.ProseMirror table {
+  border-collapse: collapse;
+  width: 100%;
+}
+.ProseMirror td,
+.ProseMirror th {
+  border: 1px solid #d4d4d8;
+  padding: 0.4rem 0.6rem;
+  vertical-align: top;
+}
+.ProseMirror th {
+  background: #f4f4f5;
+  font-weight: 600;
+}
+.ProseMirror .selectedCell {
+  background: #dbeafe;
+}
+.ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  color: #a1a1aa;
+  float: left;
+  height: 0;
+  pointer-events: none;
+}
+.ProseMirror .mp-callout {
+  border-left: 4px solid #3b82f6;
+  background: #eff6ff;
+  padding: 0.75rem 1rem;
+  border-radius: 0.375rem;
+}
+.ProseMirror .mp-callout[data-variant="warning"] {
+  border-color: #f59e0b;
+  background: #fffbeb;
+}
+.ProseMirror .mp-callout[data-variant="danger"] {
+  border-color: #ef4444;
+  background: #fef2f2;
+}
+.ProseMirror .mp-callout[data-variant="success"] {
+  border-color: #22c55e;
+  background: #f0fdf4;
+}
+.ProseMirror .mp-atom {
+  border: 1px dashed #a1a1aa;
+  border-radius: 0.375rem;
+  padding: 0.5rem 0.75rem;
+  color: #52525b;
+  font-size: 0.875rem;
+  background: #fafafa;
+}

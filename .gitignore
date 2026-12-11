@@ -6,3 +6,4 @@ dist-assets/
 *.log
 coverage/
 .DS_Store
+*.cpuprofile
