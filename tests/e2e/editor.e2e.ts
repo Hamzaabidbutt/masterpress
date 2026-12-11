@@ -3,7 +3,7 @@
  * invite → passkey registration (CDP virtual authenticator) → create site → write a post with a heading
  * and an uploaded image (encoded to AVIF/WebP in the browser) → publish → reload → sign out → passkey
  * sign-in; then the Phase 3 public-site and appearance checks in ./site.ts (zero JS, axe, keyboard and
- * no-JS menus, customizer/hooks/menus/presets reaching the site, Lighthouse). Fails on any page error
+ * no-JS menus, customizer/hooks/menus/presets reaching the site, Lighthouse) and the SEO flows (e2e/seo.ts). Fails on any page error
  * or CSP violation. E2E_LIGHTHOUSE=0 skips Lighthouse.
  *
  *   pnpm --filter @masterpress/tests e2e          (needs `pnpm build` first and a Playwright Chromium)
@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { buildInvite } from '../../scripts/lib/invite-sql';
+import { seoChecks } from './seo';
 import { siteChecks } from './site';
 
 const require = createRequire(import.meta.url);
@@ -182,6 +183,8 @@ async function main() {
     await page.waitForURL(/\/admin\/edit\/\d+$/);
     await page.getByText('/hello-from-playwright').first().waitFor();
 
+    const postId = Number(/\/admin\/edit\/(\d+)$/.exec(page.url())?.[1]);
+
     step('reloading: content, image and status persisted');
     await page.reload();
     await page.getByRole('heading', { name: 'A section' }).waitFor();
@@ -210,6 +213,15 @@ async function main() {
     } finally {
       await lhBrowser?.close();
     }
+    // Phase 4: SEO panel, live head/JSON-LD, sitemaps (XSD), crawler files, redirects, SEO settings.
+    await seoChecks({
+      browser,
+      admin: page,
+      origin: `http://blog.localhost:${PORT}`,
+      postPath: '/hello-from-playwright',
+      postId,
+      step,
+    });
     for (const [name, s] of Object.entries(scores)) {
       console.log(`    lighthouse ${name}: ${JSON.stringify(s)}`);
       const low = Object.entries(s).filter(([k, v]) => v < (k === 'performance' ? 95 : 100));

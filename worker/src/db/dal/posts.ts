@@ -141,9 +141,12 @@ export function postsDal(d: D1Handle, siteId: number) {
           .all<{ id: number }>()
       ).results.map((r) => r.id),
 
+    /** Editable meta only: `_`-prefixed keys are internal (layout overrides, structured data). */
     meta: async (postId: number) => {
       const { results } = await d
-        .prepare('SELECT meta_key AS k, meta_value AS v FROM post_meta WHERE site_id = ? AND post_id = ?')
+        .prepare(
+          "SELECT meta_key AS k, meta_value AS v FROM post_meta WHERE site_id = ? AND post_id = ? AND meta_key NOT LIKE '\\_%' ESCAPE '\\'",
+        )
         .bind(siteId, postId)
         .all<{ k: string; v: string | null }>();
       return Object.fromEntries(results.map((r) => [r.k, r.v ?? '']));

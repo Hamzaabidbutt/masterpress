@@ -1,7 +1,7 @@
 /**
  * Phase 3 end-to-end checks on the public site and the appearance admin, run by editor.e2e.ts against
  * the same `wrangler dev`:
- *   - published content is live; zero JavaScript on public pages (only the inert speculation rules);
+ *   - published content is live; zero JavaScript on public pages (only inert speculation rules and JSON-LD);
  *   - axe-core finds no WCAG 2 A/AA violations (desktop and mobile);
  *   - menus and the mobile drawer work by keyboard and with JavaScript disabled;
  *   - Appearance (customizer, hooks, presets) and Menus admin changes reach the public site;
@@ -100,7 +100,8 @@ export async function siteChecks(env: SiteEnv, lighthousePort: number | null) {
   const scripts = await page.evaluate(() =>
     [...document.scripts]
       .map((s) => ({ type: s.type, src: s.src }))
-      .filter((s) => s.type !== 'speculationrules'),
+      // Inert data blocks are not JavaScript: speculation rules and the JSON-LD graph.
+      .filter((s) => s.type !== 'speculationrules' && s.type !== 'application/ld+json'),
   );
   if (scripts.length) throw new Error(`public page has scripts: ${JSON.stringify(scripts)}`);
   const csp = res.headers()['content-security-policy'] ?? '';

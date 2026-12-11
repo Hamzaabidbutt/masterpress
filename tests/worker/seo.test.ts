@@ -610,6 +610,34 @@ describe('term SEO and link suggestions', () => {
     expect(r.body.suggestions.map((s) => s.title)).toContain('Kite Flying Basics');
   });
 
+  it('internal meta (structured data) is not echoed to the editor, so a loaded post saves back unchanged', async () => {
+    const faq = {
+      type: 'faq',
+      content: [
+        {
+          type: 'faqItem',
+          attrs: { question: 'Is it windy?' },
+          content: [para('Often.')],
+        },
+      ],
+    };
+    const p = await publish('Round Trip', { content: doc('Intro.', faq) });
+    const loaded = await root.json<{ post: { updatedAt: number }; meta: Record<string, string> }>(
+      'GET',
+      `/api/v1/site/posts/${p.id}`,
+    );
+    expect(Object.keys(loaded.body.meta).filter((k) => k.startsWith('_'))).toEqual([]);
+    const r = await root.json('PUT', `/api/v1/site/posts/${p.id}`, {
+      type: 'post',
+      title: 'Round Trip',
+      status: 'published',
+      content: doc('Intro again.'),
+      meta: loaded.body.meta,
+      baseUpdatedAt: loaded.body.post.updatedAt,
+    });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+  });
+
   it('authors can read the snippet settings their SERP preview needs, but not the full settings', async () => {
     const r = await author.json<{ host: string; separator: string; titles: { single: string } }>(
       'GET',
