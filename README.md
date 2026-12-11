@@ -3,14 +3,16 @@
 A multi-site, WordPress-style CMS with built-in technical SEO that runs entirely on the
 **Cloudflare Workers free plan** (Workers, D1, KV, R2, Queues, static assets).
 
-> Status: **Phase 3 of 6.**
+> Status: **Phase 4 of 6.**
 >
 > - Done:
 >   - foundation (site resolution, versioned caching, tenancy-safe data layer, passkeys, network admin);
 >   - content (admin SPA, block editor, media, content types);
 >   - public rendering with the Atlas theme: edge cache → R2 → D1, stale-while-revalidate, exact
->     dependency invalidation, header/footer/sidebar/hook builder, customizer, menus, presets.
-> - Next: SEO (Phase 4).
+>     dependency invalidation, header/footer/sidebar/hook builder, customizer, menus, presets;
+>   - SEO: meta, JSON-LD, social cards, sitemaps, robots.txt/llms.txt, hreflang, IndexNow, redirects,
+>     404 monitor, and an editor panel with search preview and content analysis.
+> - Next: importer, feeds, backups, usage dashboard (Phase 5).
 >
 > Design: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). CPU budget: [`docs/PERF.md`](docs/PERF.md).
 
@@ -65,6 +67,37 @@ In the admin:
 After a change, every page is re-rendered lazily: the next visitor gets the previous copy once, and
 the new one from then on. There is no mass purge and no waiting.
 
+## SEO
+
+Built in, with no plugin and no extra requests per page view:
+
+- **Every page** gets a templated title, meta description, robots directives, a canonical URL, hreflang
+  links between translations, Open Graph and X cards, and one JSON-LD graph:
+  - WebSite with search;
+  - the publisher (organization or person);
+  - the page, with breadcrumbs and its primary image;
+  - an article with its author;
+  - FAQ and video entries taken from the content.
+- **Crawler files:** `/sitemap.xml` (split by type and taxonomy, with images), `/robots.txt` (with your own
+  rules) and `/llms.txt`. They are cached like pages and refresh when content changes.
+- **IndexNow** (opt-in) sends new and changed URLs every 5 minutes.
+- **Editor panel:**
+  - a search-result preview, truncated by pixel width as Google does;
+  - focus keyphrase, SEO title and description;
+  - a live content analysis (SEO and readability) that runs in a background worker in your browser;
+  - social overrides, canonical, noindex/nofollow, schema type, primary category, breadcrumb title;
+  - internal-link suggestions.
+- **SEO settings** (Editors and up): title templates and separator, which content types and archives
+  are indexed, publisher, default share image, verification codes, sitemap/robots/llms options.
+  Categories and tags have their own SEO title, description and noindex.
+- **Redirects:**
+  - exact, prefix and regex rules (301/302/307/308, 410 Gone);
+  - automatic redirects when a slug changes;
+  - a 404 monitor that turns a missed URL into a redirect in one click.
+
+  Hits and 404s are counted in memory and written about once a minute, so page views never write to
+  the database.
+
 ## Deploy to Cloudflare
 
 ```bash
@@ -83,14 +116,14 @@ and prints a one-time passkey invite. Re-running it is safe.
 
 ## Everyday commands
 
-| Command                                                                     | What it does                                                                                                                                                                                                                                                                                  |
-| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm invite you@example.com --superadmin`                                  | One-time passkey invite (account recovery too). `--site <handle> --role editor` for site members, `--local` for dev.                                                                                                                                                                          |
-| `CF_API_TOKEN=… pnpm waf --zone example.com --admin-host admin.example.com` | Installs the free-plan WAF rules (3 custom + 1 rate limit). `--print` shows the expressions to paste by hand.                                                                                                                                                                                 |
-| `pnpm test`                                                                 | Worker tests (in workerd with D1), shared-package tests, script tests.                                                                                                                                                                                                                        |
-| `pnpm e2e`                                                                  | Browser flows against a real `wrangler dev` on a throwaway database (needs Chromium). Admin: invite → passkey → site → post + image → publish. Public site: zero JS, axe a11y, keyboard/no-JS menus, appearance → live, Lighthouse 100 on both presets (`E2E_LIGHTHOUSE=0` skips Lighthouse). |
-| `pnpm bench`                                                                | Publish-path CPU benchmark (gate: p99 ≤ 5 ms at 5,000 words).                                                                                                                                                                                                                                 |
-| `pnpm typecheck` / `pnpm lint`                                              | TypeScript and Biome.                                                                                                                                                                                                                                                                         |
+| Command                                                                     | What it does                                                                                                                                                                                                                                                                                                                                                                                      |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm invite you@example.com --superadmin`                                  | One-time passkey invite (account recovery too). `--site <handle> --role editor` for site members, `--local` for dev.                                                                                                                                                                                                                                                                              |
+| `CF_API_TOKEN=… pnpm waf --zone example.com --admin-host admin.example.com` | Installs the free-plan WAF rules (3 custom + 1 rate limit). `--print` shows the expressions to paste by hand.                                                                                                                                                                                                                                                                                     |
+| `pnpm test`                                                                 | Worker tests (in workerd with D1), shared-package tests, script tests.                                                                                                                                                                                                                                                                                                                            |
+| `pnpm e2e`                                                                  | Browser flows against a real `wrangler dev` on a throwaway database (needs Chromium). Admin: invite → passkey → site → post + image → publish. Public site: zero JS, axe a11y, keyboard/no-JS menus, appearance → live, Lighthouse 100 on both presets (`E2E_LIGHTHOUSE=0` skips Lighthouse). SEO: editor panel and analysis, live head and JSON-LD, sitemap XSD validation, redirects, settings. |
+| `pnpm bench`                                                                | Publish-path CPU benchmark (gate: p99 ≤ 5 ms at 5,000 words).                                                                                                                                                                                                                                                                                                                                     |
+| `pnpm typecheck` / `pnpm lint`                                              | TypeScript and Biome.                                                                                                                                                                                                                                                                                                                                                                             |
 
 ## Security notes
 

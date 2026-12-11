@@ -673,7 +673,7 @@ Notes:
 
 6.2 **Autosave** — every 5 s to IndexedDB in the browser; to the server only when content changed and at most every 60 s (upsert of a single `autosave` row per post+user).
 
-6.3 **SEO analysis** — runs entirely in the browser (Web Worker) using `packages/shared/seo-analysis`; the score is saved with the post. Internal link suggestions = one FTS5 query (`/api/v1/seo/link-suggestions`) on demand.
+6.3 **SEO analysis** — runs entirely in the browser (Web Worker) using `@masterpress/shared/seo/analysis` on the output of the same walker the server publishes with; the score is saved with the post. Internal link suggestions = one FTS5 query (`/api/v1/site/seo/link-suggestions`) on demand.
 
 6.4 **404 monitor** — no write per 404: an in-isolate counter batches paths and flushes at most once per 60 s per isolate via `waitUntil` (upsert, `hits = hits + n`), with a hard daily cap on 404 writes. Scanner traffic never reaches the Worker in the first place (§6.13); the in-Worker list is only a backstop for `workers.dev` and zones where the rules aren't installed.
 
@@ -765,7 +765,7 @@ Customizer output is a ~1–2 KB block of CSS variables inlined with critical CS
 
 _Starter presets (the "2 starter themes"):_ **Blog** has logo left / nav right, a right sidebar (search, recent posts, categories) and a 3-column footer. **Business** has a top bar (contact + social), a transparent header with a CTA button on the home page, full-width pages and a 4-column footer. One click applies a preset's layouts, customizer settings and demo menus. Presets are plain JSON, so more can be added without code.
 
-_Theme tests:_ no `<script>` in output except the speculation-rules JSON and opt-in Turnstile/analytics; every `<img>` has width and height; fixed header row heights (CLS ≈ 0); keyboard navigation and focus order of menus and the drawer (Playwright + axe); Lighthouse CI on both presets.
+_Theme tests:_ no `<script>` in output except the speculation-rules JSON, the JSON-LD graph (`application/ld+json`, inert data) and opt-in Turnstile/analytics; every `<img>` has width and height; fixed header row heights (CLS ≈ 0); keyboard navigation and focus order of menus and the drawer (Playwright + axe); Lighthouse CI on both presets.
 
 _Out of scope:_ e-commerce/cart elements.
 
@@ -826,3 +826,34 @@ Still open (not blocking; config only):
   8. Local media: when `MEDIA_HOST` is a `*.localhost` name outside production, media URLs are `/_mp/media/<key>`,
      served from R2 by the Worker on any host (production serves `MEDIA_HOST` from R2 directly).
   9. Lighthouse (mobile, simulated throttling) scores 100/100/100/100 on both presets in `pnpm e2e`.
+- **rev 5 (2026-12-11)** — Phase 4 (SEO) implementation notes:
+  1. **Head:** one builder (`worker/src/seo/head.ts`) produces title (templates with `%title% %sep% %sitename%
+%tagline% %page% %query%`), description, robots, canonical, hreflang (+ `x-default`), Open Graph, X cards,
+     verification tags (home page only) and the JSON-LD `@graph` (WebSite + SearchAction, Organization/Person,
+     WebPage subtype, primary image, BreadcrumbList, Article subtype + author, FAQPage, VideoObject, ItemList).
+     404s get no canonical and no graph; search and 404 are `noindex`.
+  2. **Structured data is extracted at save time** (FAQ pairs, videos, images → `_mp_struct` post meta), so
+     rendering never re-walks content. `_`-prefixed meta is internal: never returned to or accepted from the editor.
+  3. **Crawler documents** (`/robots.txt`, `/llms.txt`, `/sitemap.xml`, `/sitemap-<type>-<n>.xml`,
+     `/sitemap-tax-<tax>-<n>.xml`, `/sitemap-authors.xml`, the IndexNow key file) go through the same
+     edge → R2 → render pipeline as pages, stored under `sites/<id>/docs<path>` with their content type and
+     the same dependency stamps. Sitemaps hold 2,000 URLs per file (one indexed range query each) and list only
+     indexable URLs (not `noindex`, canonical = self).
+  4. **New `tax:<taxonomy>` listing scope**, bumped when a term's SEO changes, so taxonomy sitemaps go stale
+     without touching every page.
+  5. **IndexNow** URLs are queued in the save batch and sent at the **start** of the 5-minute cron (one POST per
+     site, ≤ 3 sites and 1,000 URLs per tick), production only. 429/5xx keep the queue; other 4xx drop it.
+  6. **Redirects:** exact → longest prefix → regex (id order, ≤ 200 per site, unsafe patterns rejected at save;
+     compiled per isolate keyed by the config version). They never shadow published content. Saving rejects
+     loops, self-targets, duplicates and sources that a published post or term uses.
+  7. **404 monitor and redirect hits** are counted in memory and flushed at most once a minute
+     (≤ 30 statements per flush, ≤ 1,500 writes per isolate per day, ≤ 200 paths per site); the nightly job
+     drops 404s unseen for 90 days.
+  8. **SERP preview** measures title and description in the result font (canvas, with a glyph-width fallback)
+     and truncates at 600 px / 920 px. Authors get the title templates from `GET /seo/snippet`
+     (`seo.edit_post`); everything else under `/seo/*` and `/redirects*` needs `seo.manage` (Editor and up).
+  9. Exit tests: sitemap XSD validation (sitemaps.org 0.9 + Google image 1.1, libxml2) on generated and live
+     output; JSON-LD checked against a schema.org 29.4 vocabulary subset (types, domains, ranges, `@id` links)
+     plus Google's required properties; a redirect matrix (unit and live). Lighthouse stays 100/100/100/100.
+  10. Known gap: editing a media item's alt text does not refresh pages that show it as a featured or share
+      image until their next change (planned with the Phase 5 broken-links job).
