@@ -95,6 +95,9 @@ export function publicDal(d: D1Handle, siteId: number) {
                WHEN 'post' THEN (SELECT json_array(p.path, p.title) FROM posts p
                                   WHERE p.site_id = i.site_id AND p.id = i.object_id AND p.status = 'published')
                WHEN 'term' THEN (SELECT json_array(t.path, t.name) FROM terms t WHERE t.site_id = i.site_id AND t.id = i.object_id)
+               WHEN 'archive' THEN (SELECT json_array('/' || pt.rewrite_base, pt.label_plural) FROM post_types pt
+                                     WHERE pt.site_id = i.site_id AND pt.name = i.url AND pt.has_archive = 1
+                                       AND pt.public = 1 AND pt.rewrite_base != '')
              END AS ref
            FROM menu_items i JOIN menus m ON m.site_id = i.site_id AND m.id = i.menu_id
            WHERE i.site_id = ? ORDER BY i.menu_id, i.parent_id, i.position, i.id`,

@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { ZodError } from 'zod';
+import { appearanceRoutes } from './appearance';
 import { authRoutes } from './auth';
 import { type AppEnv, adminHeaders, csrf, dbSession, sessionLoader, siteContext } from './context';
 import { mediaRoutes } from './media';
@@ -26,6 +27,7 @@ siteRoutes.route('/', memberRoutes);
 siteRoutes.route('/', modelRoutes);
 siteRoutes.route('/', postRoutes);
 siteRoutes.route('/', mediaRoutes);
+siteRoutes.route('/', appearanceRoutes);
 adminApp.route('/api/v1/site', siteRoutes);
 
 // SPA: every client-side route under /admin/ gets the same shell.

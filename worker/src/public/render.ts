@@ -30,7 +30,7 @@ import { type CardRow, publicDal, type SingleRow, type TermRow } from '../db/dal
 import type { Env } from '../env';
 import { mediaBase } from '../lib/media-url';
 import { cspFor, sha256b64, strongEtag } from './http';
-import { loadSiteTheme, toImg } from './theme-data';
+import { loadSiteTheme, type SiteTheme, toImg } from './theme-data';
 
 export interface RenderSite {
   id: number;
@@ -92,6 +92,8 @@ export async function renderPath(
   origin: string,
   path: string,
   query: string | null,
+  /** Admin preview: swap in a draft theme (customizer, parts, identity, reading). Never stored. */
+  draft?: (st: SiteTheme) => SiteTheme,
 ): Promise<RenderResult> {
   const { db, control, shared } = contentHandles(env, site.shard);
   const q = publicDal(db, site.id);
@@ -129,7 +131,8 @@ export async function renderPath(
     ? (r1[i++]?.results[0] as { source: string; target: string | null; status: number } | undefined)
     : undefined;
 
-  const st = await loadSiteTheme(db, site, dbv.gen, env);
+  const loaded = await loadSiteTheme(db, site, dbv.gen, env);
+  const st = draft ? draft(loaded) : loaded;
   const deps = new DepTracker();
   const stampOf = (): PageStamp => ({ cv: dbv.cv, gen: dbv.gen, deps: deps.stamp(dbv, ['post']) });
 

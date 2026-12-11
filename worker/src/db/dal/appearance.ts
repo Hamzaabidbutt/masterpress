@@ -3,6 +3,7 @@
  * and preset application. Every write here is followed by ONE render-generation bump by the caller.
  */
 import type { Preset, PresetMenuItem } from '@masterpress/theme-atlas/presets';
+import type { MenuItemInput } from '@masterpress/theme-atlas/schema';
 import type { D1Handle } from './model';
 
 export interface PartRow {
@@ -15,17 +16,6 @@ export interface PartRow {
   priority: number;
   active: number;
   updatedAt: number;
-}
-
-export interface MenuItemInput {
-  kind: 'custom' | 'post' | 'term' | 'home';
-  label: string;
-  url?: string | null;
-  objectId?: number | null;
-  target?: '_blank' | null;
-  rel?: string | null;
-  cls?: string | null;
-  children?: MenuItemInput[];
 }
 
 export interface MenuItemRow {
@@ -105,9 +95,12 @@ export function appearanceDal(d: D1Handle, siteId: number) {
           `SELECT i.id, i.parent_id AS parentId, i.position, i.kind, i.object_id AS objectId, i.label, i.url, i.target,
              i.rel, i.css_class AS cls,
              CASE i.kind WHEN 'post' THEN (SELECT title FROM posts p WHERE p.site_id = i.site_id AND p.id = i.object_id)
-                         WHEN 'term' THEN (SELECT name FROM terms t WHERE t.site_id = i.site_id AND t.id = i.object_id) END AS refTitle,
+                         WHEN 'term' THEN (SELECT name FROM terms t WHERE t.site_id = i.site_id AND t.id = i.object_id)
+                         WHEN 'archive' THEN (SELECT label_plural FROM post_types pt WHERE pt.site_id = i.site_id AND pt.name = i.url) END AS refTitle,
              CASE i.kind WHEN 'post' THEN (SELECT path FROM posts p WHERE p.site_id = i.site_id AND p.id = i.object_id AND p.status = 'published')
-                         WHEN 'term' THEN (SELECT path FROM terms t WHERE t.site_id = i.site_id AND t.id = i.object_id) END AS refPath
+                         WHEN 'term' THEN (SELECT path FROM terms t WHERE t.site_id = i.site_id AND t.id = i.object_id)
+                         WHEN 'archive' THEN (SELECT '/' || rewrite_base FROM post_types pt WHERE pt.site_id = i.site_id AND pt.name = i.url
+                                               AND pt.has_archive = 1 AND pt.public = 1 AND pt.rewrite_base != '') END AS refPath
            FROM menu_items i WHERE i.site_id = ? AND i.menu_id = ? ORDER BY i.position`,
         )
         .bind(siteId, menuId)
@@ -173,7 +166,7 @@ export function appearanceDal(d: D1Handle, siteId: number) {
                 menuId,
               ),
           );
-          if (it.children?.length) walk(it.children, my);
+          if (it.children.length) walk(it.children, my);
         }
       };
       walk(items, null);

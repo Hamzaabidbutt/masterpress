@@ -112,7 +112,7 @@ export function buildMenus(rows: MenuRow[]): Record<string, MenuNode[]> {
   for (const r of rows) {
     let url = r.url ?? '';
     let label = r.label ?? '';
-    if (r.kind === 'post' || r.kind === 'term') {
+    if (r.kind === 'post' || r.kind === 'term' || r.kind === 'archive') {
       const ref = json<[string, string] | null>(r.ref, null);
       if (!ref?.[0]) continue; // unpublished/deleted target: skip the item (and its children)
       url = ref[0];
@@ -158,7 +158,7 @@ export function buildMenus(rows: MenuRow[]): Record<string, MenuNode[]> {
   return out;
 }
 
-function maxNeeds(sidebars: Part<SidebarData>[]): Needs {
+export function maxNeeds(sidebars: Part<SidebarData>[]): Needs {
   const needs: Needs = { recent: [], terms: [], related: 3 };
   const seen = new Set<string>();
   for (const sb of sidebars)

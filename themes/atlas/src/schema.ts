@@ -15,7 +15,7 @@ export type ColorRef = z.infer<typeof ColorRef>;
 
 const Id = z.string().regex(/^[a-z0-9-]{1,40}$/);
 const Label = z.string().trim().max(120);
-const SafeUrl = z
+export const SafeUrl = z
   .string()
   .trim()
   .max(2048)
@@ -23,6 +23,11 @@ const SafeUrl = z
     (u) => u === '' || /^(https?:\/\/|mailto:|tel:|\/(?!\/)|#)/i.test(u),
     'Use an https://, mailto:, tel:, / or # link',
   );
+/** Editor (Tiptap) JSON kept beside rendered html so the builder can re-open it. Shape is checked by the walker. */
+const Doc = z
+  .object({ type: z.literal('doc') })
+  .passthrough()
+  .optional();
 /** Sidebar/menu handles used by elements and widgets. */
 export const Handle = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, 'Lowercase letters, numbers and dashes');
 
@@ -56,8 +61,8 @@ export const Element = z.discriminatedUnion('type', [
     url: SafeUrl,
     style: z.enum(['primary', 'secondary']).default('primary'),
   }),
-  /** Pre-rendered block content (the admin saves `doc`, the server stores sanitized `html`). */
-  z.object({ ...base, type: z.literal('html'), html: z.string().max(20_000).default('') }),
+  /** Block content: the admin sends `doc` (editor JSON); the server stores it plus its walker `html`. */
+  z.object({ ...base, type: z.literal('html'), html: z.string().max(20_000).default(''), doc: Doc }),
   z.object({ ...base, type: z.literal('social') }),
   z.object({ ...base, type: z.literal('divider') }),
   z.object({
@@ -172,7 +177,7 @@ export const Widget = z.discriminatedUnion('type', [
   z.object({ ...wbase, type: z.literal('search') }),
   z.object({ ...wbase, type: z.literal('menu'), menu: Handle }),
   z.object({ ...wbase, type: z.literal('social') }),
-  z.object({ ...wbase, type: z.literal('html'), html: z.string().max(20_000).default('') }),
+  z.object({ ...wbase, type: z.literal('html'), html: z.string().max(20_000).default(''), doc: Doc }),
   z.object({ ...wbase, type: z.literal('author') }),
   z.object({ ...wbase, type: z.literal('toc') }),
   z.object({ ...wbase, type: z.literal('related'), count: z.number().int().min(1).max(8).default(4) }),
@@ -198,7 +203,7 @@ export const HOOKS = [
   'before_footer',
 ] as const;
 export type HookName = (typeof HOOKS)[number];
-export const HookData = z.object({ html: z.string().max(50_000).default('') });
+export const HookData = z.object({ html: z.string().max(50_000).default(''), doc: Doc });
 export type HookData = z.infer<typeof HookData>;
 
 // ── customizer ────────────────────────────────────────────────────────────────────────────
@@ -381,3 +386,78 @@ export const PartData = {
   sidebar: SidebarData,
   hook: HookData,
 } as const;
+
+// ── menus ─────────────────────────────────────────────────────────────────────────────────
+
+export const MENU_ITEM_KINDS = ['custom', 'post', 'term', 'archive', 'home'] as const;
+export const MAX_MENU_ITEMS = 150;
+export const MAX_MENU_DEPTH = 3;
+export interface MenuItemInput {
+  kind: (typeof MENU_ITEM_KINDS)[number];
+  /** Empty = use the referenced post/term/type title. */
+  label: string;
+  /** custom: the link; archive: the post type name. */
+  url: string | null;
+  /** post/term id. */
+  objectId: number | null;
+  target: '_blank' | null;
+  rel: string | null;
+  cls: string | null;
+  children: MenuItemInput[];
+}
+export const MenuItem: z.ZodType<MenuItemInput, unknown> = z.lazy(() =>
+  z
+    .object({
+      kind: z.enum(MENU_ITEM_KINDS),
+      label: Label.default(''),
+      url: z.string().trim().max(2048).nullable().default(null),
+      objectId: z.number().int().positive().nullable().default(null),
+      target: z.literal('_blank').nullable().default(null),
+      rel: z
+        .string()
+        .regex(/^[a-z ]{0,60}$/)
+        .nullable()
+        .default(null),
+      cls: z
+        .string()
+        .regex(/^[a-zA-Z0-9_ -]{0,80}$/)
+        .nullable()
+        .default(null),
+      children: z.array(MenuItem).max(50).default([]),
+    })
+    .superRefine((it, ctx) => {
+      if (it.kind === 'custom') {
+        if (!it.url || !SafeUrl.safeParse(it.url).success)
+          ctx.addIssue({
+            code: 'custom',
+            path: ['url'],
+            message: 'Use an https://, mailto:, tel:, / or # link',
+          });
+        if (!it.label)
+          ctx.addIssue({ code: 'custom', path: ['label'], message: 'A custom link needs a label' });
+      } else if (it.kind === 'archive') {
+        if (!it.url || !/^[a-z][a-z0-9_]{0,31}$/.test(it.url))
+          ctx.addIssue({ code: 'custom', path: ['url'], message: 'Choose a post type' });
+      } else if ((it.kind === 'post' || it.kind === 'term') && !it.objectId) {
+        ctx.addIssue({ code: 'custom', path: ['objectId'], message: 'Choose what to link to' });
+      }
+    }),
+);
+export const MenuInput = z.object({
+  name: z.string().trim().min(1).max(80),
+  location: Handle.nullable().default(null),
+  items: z.array(MenuItem).max(MAX_MENU_ITEMS).default([]),
+});
+export type MenuInput = z.infer<typeof MenuInput>;
+
+/** Depth and total count of a menu tree (limits are checked by the API). */
+export function menuStats(items: MenuItemInput[], depth = 1): { count: number; depth: number } {
+  let count = 0;
+  let max = items.length ? depth : depth - 1;
+  for (const it of items) {
+    const s = menuStats(it.children, depth + 1);
+    count += 1 + s.count;
+    max = Math.max(max, s.depth);
+  }
+  return { count, depth: max };
+}
