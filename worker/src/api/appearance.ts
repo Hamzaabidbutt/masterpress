@@ -519,7 +519,7 @@ appearanceRoutes.post('/appearance/preview', async (c) => {
     site,
     origin,
     path,
-    path === '/search' ? normalizeQuery(input.q) : null,
+    path === '/search' ? { q: normalizeQuery(input.q), type: null, page: 1 } : null,
     (st) => {
       const theme = { ...st.theme, site: { ...st.theme.site } };
       if (customizer) theme.customizer = customizer;

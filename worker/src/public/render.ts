@@ -35,7 +35,7 @@ import { mediaBase } from '../lib/media-url';
 import { buildHead, type SeoPage, type SeoRow, type SeoSite, shareImage } from '../seo/head';
 import type { LdImage } from '../seo/jsonld';
 import { matchRedirect, type RedirectRule } from '../seo/redirects';
-import { cspFor, sha256b64, strongEtag } from './http';
+import { cspFor, MAX_SEARCH_PAGE, type SearchQuery, searchQueryString, sha256b64, strongEtag } from './http';
 import { loadSiteTheme, type SiteTheme, toImg } from './theme-data';
 
 export interface RenderSite {
@@ -71,6 +71,8 @@ export type RenderResult =
 
 const WORDS_PER_MINUTE = 230;
 const SEARCH_LIMIT = 20;
+/** Results are counted up to here: enough for MAX_SEARCH_PAGE pages. */
+const SEARCH_CAP = SEARCH_LIMIT * MAX_SEARCH_PAGE;
 const MAX_PAGE = 1000;
 
 const parse = <T>(s: string | null | undefined, fallback: T): T => {
@@ -93,15 +95,21 @@ export function contentHandles(
   return { db: b.withSession('first-primary'), control, shared: false };
 }
 
-/** Prefix-searchable FTS5 query pinned to the site: `scope:s12 AND {title body}:("foo"* AND "bar"*)`. */
-export function ftsQuery(siteId: number, q: string): string | null {
+/**
+ * Prefix-searchable FTS5 query pinned to the site (and optionally one content type):
+ * `scope:"s12" AND scope:"tpage" AND {title body}:("foo"* AND "bar"*)`.
+ */
+export function ftsQuery(siteId: number, q: string, type?: string | null): string | null {
   const tokens = q
     .toLowerCase()
     .split(/[^\p{L}\p{N}]+/u)
     .filter((t) => t.length >= 2)
     .slice(0, 8);
   if (!tokens.length) return null;
-  return `scope:s${siteId} AND {title body}:(${tokens.map((t) => `"${t}"*`).join(' AND ')})`;
+  // The type name passes through the same tokenizer as the stored scope, so a quoted phrase matches
+  // names that split into several tokens (`case_study` → "tcase study").
+  const scope = `scope:s${siteId}${type ? ` AND scope:"t${type.replace(/"/g, '')}"` : ''}`;
+  return `${scope} AND {title body}:(${tokens.map((t) => `"${t}"*`).join(' AND ')})`;
 }
 
 /** A site's regex rules, cached per isolate until the redirect set changes (config version). */
@@ -120,7 +128,7 @@ export async function renderPath(
   site: RenderSite,
   origin: string,
   path: string,
-  query: string | null,
+  query: SearchQuery | null,
   /** Admin preview: swap in a draft theme (customizer, parts, identity, reading). Never stored. */
   draft?: (st: SiteTheme) => SiteTheme,
 ): Promise<RenderResult> {
@@ -160,6 +168,9 @@ export async function renderPath(
   const st = draft ? draft(loaded) : loaded;
   const deps = new DepTracker();
   const stampOf = (): PageStamp => ({ cv: dbv.cv, gen: dbv.gen, deps: deps.stamp(dbv, ['post']) });
+  // Search filters: public content types; an unknown ?type= means "all".
+  const searchable = st.types.filter((t) => t.public);
+  const searchType = query?.type && searchable.some((t) => t.name === query.type) ? query.type : null;
 
   if (pm && page === 1) return { kind: 'redirect', status: 301, location: listPath, stamp: stampOf() };
 
@@ -257,9 +268,12 @@ export async function renderPath(
   } else if (route.r === 'author' && authorRow) {
     add('list', q.byAuthor(authorRow.userId, per, offset));
     add('count', q.countAuthor(authorRow.userId));
-  } else if (route.r === 'search' && query) {
-    const m = ftsQuery(site.id, query);
-    if (m) add('list', q.search(m, SEARCH_LIMIT));
+  } else if (route.r === 'search' && query?.q) {
+    const m = ftsQuery(site.id, query.q, searchType);
+    if (m) {
+      add('list', q.search(m, SEARCH_LIMIT, (query.page - 1) * SEARCH_LIMIT));
+      add('count', q.searchCount(m, SEARCH_CAP));
+    }
   }
   for (const n of needsMax.recent) add(`recent:${n.postType}:${n.count}`, q.latest(n.postType, n.count));
   for (const t of needsMax.terms) add(`terms:${t}`, q.termList(t));
@@ -495,28 +509,56 @@ export async function renderPath(
       };
       break;
     }
-    case 'search':
+    case 'search': {
       storable = false;
+      const sq = query ?? { q: '', type: null, page: 1 };
+      const found = sq.q ? rowCount('count') : 0;
+      const base = { q: sq.q, type: searchType };
+      const totalPages = Math.max(1, Math.ceil(Math.min(found, SEARCH_CAP) / SEARCH_LIMIT));
       ctx = {
         kind: 'search',
-        query: query ?? '',
+        query: sq.q,
         posts: rows<CardRow>('list').map(card),
-        paging: { page: 1, totalPages: 1, base: '/search' },
+        paging: {
+          page: sq.page,
+          totalPages,
+          base: '/search',
+          query: searchQueryString(base),
+        },
+        type: searchType,
+        filters:
+          sq.q && searchable.length > 1
+            ? [
+                {
+                  label: 'All',
+                  url: `/search?${searchQueryString({ q: sq.q, type: null })}`,
+                  current: !searchType,
+                },
+                ...searchable.map((t) => ({
+                  label: t.label,
+                  url: `/search?${searchQueryString({ q: sq.q, type: t.name })}`,
+                  current: t.name === searchType,
+                })),
+              ]
+            : [],
+        total: sq.q ? found : undefined,
+        totalCapped: found >= SEARCH_CAP,
       };
       sp = {
         kind: 'search',
         path,
-        page: 1,
-        pages: 1,
+        page: sq.page,
+        pages: totalPages,
         name: 'Search',
         template: 'search',
-        query: query ?? '',
+        query: sq.q,
         fallbackDescription: `Search ${site.name}.`,
         image: null,
         lang: site.locale,
         breadcrumbs: [home, { name: 'Search', url: '/search' }],
       };
       break;
+    }
     default:
       return notFound();
   }

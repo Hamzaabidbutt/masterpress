@@ -15,7 +15,14 @@ import type { Env } from '../env';
 import { mediaBase } from '../lib/media-url';
 import { docKey, isDocumentPath, renderDocument } from '../seo/documents';
 import { cleanReferrer, hitMonitor } from '../seo/monitor';
-import { canonicalPath, htmlKey, normalizeQuery, securityHeaders } from './http';
+import {
+  canonicalPath,
+  htmlKey,
+  parseSearch,
+  type SearchQuery,
+  searchQueryString,
+  securityHeaders,
+} from './http';
 import { type RenderResult, renderPath } from './render';
 
 const gate = new RefreshGate(10_000);
@@ -57,8 +64,9 @@ export async function servePublic(
   if (encoded !== url.pathname) return redirect(`${encoded}${url.search}`, 301);
 
   const isSearch = path === '/search';
-  const q = isSearch ? normalizeQuery(url.searchParams.get('q')) : null;
-  const key = `${url.protocol}//${url.host}${encoded}${q ? `?q=${encodeURIComponent(q)}` : ''}`;
+  const q = isSearch ? parseSearch(url.searchParams) : null;
+  const qs = q ? searchQueryString(q, q.page) : '';
+  const key = `${url.protocol}//${url.host}${encoded}${qs ? `?${qs}` : ''}`;
   const origin = env.ENVIRONMENT === 'production' ? `https://${site.primaryHost ?? url.host}` : url.origin;
   const doc = isDocumentPath(path);
   const job: Job = { env, site, path, q, key, origin, waitUntil, doc };
@@ -124,7 +132,7 @@ interface Job {
   env: Env;
   site: SiteConfig;
   path: string;
-  q: string | null;
+  q: SearchQuery | null;
   key: string;
   origin: string;
   waitUntil: Wait;

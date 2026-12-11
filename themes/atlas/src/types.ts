@@ -89,6 +89,14 @@ export interface Paging {
   totalPages: number;
   /** URL of page 1 (page N is `${base}/page/N`). */
   base: string;
+  /** Query-string paging instead (search): page N is `${base}?${query}&page=N`. */
+  query?: string;
+}
+
+export interface SearchFilter {
+  label: string;
+  url: string;
+  current: boolean;
 }
 
 export type PageContext =
@@ -106,7 +114,19 @@ export type PageContext =
       posts: PostCard[];
       paging: Paging;
     }
-  | { kind: 'search'; query: string; posts: PostCard[]; paging: Paging }
+  | {
+      kind: 'search';
+      query: string;
+      posts: PostCard[];
+      paging: Paging;
+      /** Active content-type filter (kept by the search form). */
+      type?: string | null;
+      /** "All / Posts / Pages" links; shown when the site has more than one searchable type. */
+      filters?: SearchFilter[];
+      /** Matching items (capped; see `totalCapped`). */
+      total?: number;
+      totalCapped?: boolean;
+    }
   | { kind: '404' };
 
 export interface SiteInfo {

@@ -243,7 +243,23 @@ function listMain(
   const A = r.archive!;
   let head: Raw;
   if (ctx.kind === 'search') {
-    head = html`<header class="page-header"><h1>${ctx.query ? html`Search results for “${ctx.query}”` : 'Search'}</h1>${searchForm(ctx.query)}</header>`;
+    const f = ctx.filters ?? [];
+    head = html`<header class="page-header"><h1>${ctx.query ? html`Search results for “${ctx.query}”` : 'Search'}</h1>${searchForm(ctx.query, 'search-form', ctx.type ?? null)}${
+      f.length > 1 &&
+      html`<nav class="search-filters" aria-label="Filter results"><ul>${f.map((x) =>
+        x.current
+          ? html`<li><a href="${x.url}" aria-current="true">${x.label}</a></li>`
+          : html`<li><a href="${x.url}">${x.label}</a></li>`,
+      )}</ul></nav>`
+    }${
+      ctx.query &&
+      ctx.total !== undefined &&
+      html`<p class="search-count" role="status">${
+        ctx.total === 0
+          ? 'No results'
+          : `${ctx.totalCapped ? 'More than ' : ''}${ctx.total.toLocaleString('en')} ${ctx.total === 1 ? 'result' : 'results'}`
+      }</p>`
+    }</header>`;
   } else if (ctx.kind === 'archive') {
     head = html`<header class="page-header"><h1>${ctx.archive.title}</h1>${
       ctx.archive.description && html`<p class="archive-desc">${ctx.archive.description}</p>`

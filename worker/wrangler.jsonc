@@ -58,6 +58,8 @@
 
   "triggers": { "crons": ["*/5 * * * *", "17 3 * * *"] }
 
-  // Optional AI helper (Workers AI free allocation). Off by default; uncomment to enable.
+  // Optional AI helper in the editor (SEO title/description and excerpt suggestions), on Workers AI's free
+  // daily allocation. Off by default; uncomment to enable. Optional vars: "AI_DAILY_LIMIT" (suggestions per
+  // UTC day for the whole installation, default 50) and "AI_MODEL" (default @cf/zai-org/glm-4.7-flash).
   // "ai": { "binding": "AI" }
 }

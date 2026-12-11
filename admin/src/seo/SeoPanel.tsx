@@ -8,6 +8,7 @@ import type { Editor } from '@tiptap/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Badge, Button, Card, Field, Input, Select, Textarea } from '../components/ui';
 import { MediaPicker, thumb } from '../editor/MediaPicker';
+import { AiSuggestButton } from '../lib/ai';
 import { errorMessage, get } from '../lib/api';
 import type { MediaItem } from '../lib/types';
 import { type AnalyzeResult, type Analyzer, createAnalyzer } from './analyze';
@@ -146,6 +147,16 @@ export function SeoPanel(props: SeoPanelProps) {
         {tab === 'snippet' && (
           <div className="space-y-4">
             <SerpPreview title={title} url={displayUrl(host, path)} description={description} />
+            <AiSuggestButton<{ title: string; description: string }>
+              task="seo"
+              label="Suggest title and description"
+              input={() => ({ title: props.title, text: editor.getText(), keyword: s.keyword, lang })}
+              apply={(a) => {
+                const before = s;
+                onChange({ ...s, title: a.title, description: a.description });
+                return () => onChange(before);
+              }}
+            />
             <Field label="Focus keyphrase" id="seo-kw" hint="(the search phrase this page should rank for)">
               <Input id="seo-kw" value={s.keyword} onChange={(e) => set('keyword', e.target.value)} />
             </Field>

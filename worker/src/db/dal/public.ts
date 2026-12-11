@@ -68,6 +68,22 @@ const SINGLE_EXTRA = 'p.locale, p.translation_group AS translationGroup, p.autho
 const JOINS = `LEFT JOIN authors a ON a.site_id = p.site_id AND a.user_id = p.author_id
   LEFT JOIN media m ON m.site_id = p.site_id AND m.id = p.featured_media_id`;
 
+/**
+ * Public search. The FTS5 scope token pins the site; BM25 is computed and sorted inside FTS5 with a title
+ * match worth ten body matches (`scope` carries no weight). CROSS JOIN keeps the ranked page as the outer
+ * loop, so each post is reached by primary key (a plain JOIN lets SQLite walk every post of the site).
+ */
+export const SEARCH_SQL = {
+  search: `SELECT ${CARD} FROM (
+      SELECT rowid AS rid, rank FROM posts_fts
+      WHERE posts_fts MATCH ? AND rank MATCH 'bm25(0.0, 10.0, 1.0)'
+      ORDER BY rank LIMIT ? OFFSET ?
+    ) f
+    CROSS JOIN posts p ON p.site_id = ? AND p.id = f.rid ${JOINS}
+    WHERE p.status = 'published' ORDER BY f.rank`,
+  count: 'SELECT count(*) AS n FROM (SELECT 1 FROM posts_fts WHERE posts_fts MATCH ? LIMIT ?)',
+} as const;
+
 export function publicDal(d: D1Handle, siteId: number) {
   return {
     /** Versions as of this read (stamps are taken from D1, never from the isolate's copy). */
@@ -282,15 +298,11 @@ export function publicDal(d: D1Handle, siteId: number) {
            FROM terms WHERE site_id = ? AND taxonomy = ? AND post_count > 0 ORDER BY name LIMIT 200`,
         )
         .bind(siteId, taxonomy),
-    /** Full-text search over published posts of this site (FTS5 scope token pins the site). */
-    search: (match: string, limit: number) =>
-      d
-        .prepare(
-          `SELECT ${CARD} FROM (SELECT rowid AS rid, rank FROM posts_fts WHERE posts_fts MATCH ? ORDER BY rank LIMIT ?) f
-           JOIN posts p ON p.site_id = ? AND p.id = f.rid ${JOINS}
-           WHERE p.status = 'published' ORDER BY f.rank`,
-        )
-        .bind(match, limit, siteId),
+    /** Full-text search over published posts of this site (see SEARCH_SQL). */
+    search: (match: string, limit: number, offset = 0) =>
+      d.prepare(SEARCH_SQL.search).bind(match, limit, offset, siteId),
+    /** How many items match, counted up to `cap` (paging needs a bound, not an exact figure). */
+    searchCount: (match: string, cap: number) => d.prepare(SEARCH_SQL.count).bind(match, cap),
   };
 }
 

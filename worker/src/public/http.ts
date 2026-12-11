@@ -79,3 +79,33 @@ export function canonicalPath(raw: string): string | null {
 export function normalizeQuery(q: string | null): string {
   return (q ?? '').trim().replace(/\s+/g, ' ').slice(0, 200);
 }
+
+/** Deepest search results page (20 per page): past this, refine the words. */
+export const MAX_SEARCH_PAGE = 25;
+
+export interface SearchQuery {
+  q: string;
+  /** Content type filter (validated against the site's searchable types at render time). */
+  type: string | null;
+  page: number;
+}
+
+/** `?q=…&type=…&page=…`, normalized; unknown or malformed values fall back to the defaults. */
+export function parseSearch(params: URLSearchParams): SearchQuery {
+  const type = params.get('type');
+  const page = Number(params.get('page') ?? 1);
+  return {
+    q: normalizeQuery(params.get('q')),
+    type: type && /^[a-z][a-z0-9_-]{0,39}$/.test(type) ? type : null,
+    page: Number.isInteger(page) && page >= 1 && page <= MAX_SEARCH_PAGE ? page : 1,
+  };
+}
+
+/** Canonical query string for a search (cache key and paging links). */
+export function searchQueryString(s: Pick<SearchQuery, 'q' | 'type'>, page = 1): string {
+  const out = new URLSearchParams();
+  if (s.q) out.set('q', s.q);
+  if (s.type) out.set('type', s.type);
+  if (page > 1) out.set('page', String(page));
+  return out.toString();
+}

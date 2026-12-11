@@ -416,7 +416,7 @@ seoRoutes.get('/seo/link-suggestions', async (c) => {
   const { results } = await contentDb(c)
     .prepare(
       `SELECT p.id, p.title, p.path, p.type FROM (SELECT rowid AS rid, rank FROM posts_fts WHERE posts_fts MATCH ? ORDER BY rank LIMIT 12) f
-       JOIN posts p ON p.site_id = ? AND p.id = f.rid
+       CROSS JOIN posts p ON p.site_id = ? AND p.id = f.rid
        WHERE p.status = 'published' AND p.path IS NOT NULL AND p.id != ? ORDER BY f.rank LIMIT 8`,
     )
     .bind(m, site.id, exclude)

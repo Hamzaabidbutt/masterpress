@@ -24,6 +24,12 @@ export interface Env {
   /** Optional Cloudflare Access in front of the admin host. */
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
+  /** Optional AI helper (Workers AI). Absent: the helper is off. */
+  AI?: Ai;
+  /** Workers AI model for the helper (default in api/ai.ts). */
+  AI_MODEL?: string;
+  /** Suggestions per UTC day across the whole installation (default 50). */
+  AI_DAILY_LIMIT?: string;
 }
 
 /** Extra shards are bound as DB_2..DB_10 (free plan: 10 databases per account). */

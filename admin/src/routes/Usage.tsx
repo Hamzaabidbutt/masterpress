@@ -146,6 +146,7 @@ const DAY_COLS: Array<[string, string]> = [
   ['cron.links', 'Links checked'],
   ['cron.backup_steps', 'Backup steps'],
   ['cron.deferred', 'Deferred'],
+  ['ai.requests', 'AI suggestions'],
 ];
 
 function Network() {

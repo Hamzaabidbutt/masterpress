@@ -17,6 +17,7 @@ import {
 import { extensions, imageAttrs } from '../editor/extensions';
 import { MediaPicker, thumb } from '../editor/MediaPicker';
 import { Toolbar } from '../editor/Toolbar';
+import { AiSuggestButton } from '../lib/ai';
 import { ApiError, errorMessage, get, post, put } from '../lib/api';
 import { clearDraft, draftKey, type LocalDraft, readDraft, writeDraft } from '../lib/drafts';
 import { useLoad, useSession } from '../lib/session';
@@ -596,7 +597,21 @@ function EditorForm({
         ))}
 
         {typeInfo.supports.includes('excerpt') && (
-          <Card title="Excerpt">
+          <Card
+            title="Excerpt"
+            actions={
+              <AiSuggestButton<{ excerpt: string }>
+                task="excerpt"
+                label="Suggest"
+                input={() => ({ title, text: editor?.getText() ?? '' })}
+                apply={(a) => {
+                  const before = excerpt;
+                  set(setExcerpt)(a.excerpt);
+                  return () => set(setExcerpt)(before);
+                }}
+              />
+            }
+          >
             <Textarea
               aria-label="Excerpt"
               rows={3}

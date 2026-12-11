@@ -972,6 +972,32 @@ figcaption {
 .pagination .gap {
   align-self: center;
 }
+.search-filters ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.search-filters a {
+  display: inline-grid;
+  place-items: center;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--p6);
+  border-radius: 999px;
+  text-decoration: none;
+}
+.search-filters [aria-current] {
+  background: var(--p1);
+  border-color: var(--p1);
+  color: var(--p9);
+}
+.search-count {
+  margin: 12px 0 0;
+  color: var(--p5);
+}
 
 /* ── widgets ─────────────────────────────────────────────────────────────── */
 .widget {

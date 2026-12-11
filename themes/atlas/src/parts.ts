@@ -102,9 +102,11 @@ export function drawerMenu(items: MenuNode[], label: string, s: RenderState): Ra
 // ── forms ─────────────────────────────────────────────────────────────────────────────────
 
 let formSeq = 0;
-export function searchForm(value = '', cls = 'search-form'): Raw {
+export function searchForm(value = '', cls = 'search-form', type: string | null = null): Raw {
   const id = `q${++formSeq}`;
-  return html`<form class="${cls}" role="search" action="/search" method="get"><label class="sr" for="${id}">Search</label><input id="${id}" type="search" name="q" value="${value}" placeholder="Search…" required maxlength="200"><button type="submit" class="btn">${ICONS.search}<span class="sr">Search</span></button></form>`;
+  return html`<form class="${cls}" role="search" action="/search" method="get"><label class="sr" for="${id}">Search</label><input id="${id}" type="search" name="q" value="${value}" placeholder="Search…" required maxlength="200">${
+    type && html`<input type="hidden" name="type" value="${type}">`
+  }<button type="submit" class="btn">${ICONS.search}<span class="sr">Search</span></button></form>`;
 }
 /** Form ids are per document; reset at the start of each render. */
 export const resetIds = () => {
@@ -206,7 +208,11 @@ export function breadcrumbs(trail: Array<{ title: string; url: string | null }>)
 }
 
 export const pageUrl = (p: Paging, n: number) =>
-  n <= 1 ? p.base : `${p.base === '/' ? '' : p.base}/page/${n}`;
+  p.query !== undefined
+    ? `${p.base}?${p.query}${n > 1 ? `${p.query ? '&' : ''}page=${n}` : ''}`
+    : n <= 1
+      ? p.base
+      : `${p.base === '/' ? '' : p.base}/page/${n}`;
 
 export function pagination(p: Paging): Raw {
   if (p.totalPages <= 1) return html``;
