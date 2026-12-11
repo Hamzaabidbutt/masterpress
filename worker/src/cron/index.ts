@@ -9,6 +9,7 @@
  */
 import { auditStatement } from '../auth/audit';
 import { type BackupRow, STEP_COST, stepBackup } from '../core/backup';
+import { checkDueLinks, type DueLink, LINKS_PER_PROBE, MAX_EXTERNAL_PER_TICK } from '../core/links';
 import { batchWithBump } from '../core/publish-versions';
 import { scopesForPostChange } from '../core/versions';
 import { shardBinding } from '../db/client';
@@ -64,6 +65,7 @@ interface Probe {
   due: Due[];
   renders: Queued[];
   backup: BackupRow | null;
+  links: DueLink[];
 }
 
 export interface TickOptions {
@@ -78,6 +80,7 @@ export interface TickResult {
   rendered: number;
   indexNow: number;
   backupSteps: number;
+  linksChecked: number;
   /** Tasks that had work but no budget left this tick. */
   deferred: string[];
   errors: string[];
@@ -86,7 +89,7 @@ export interface TickResult {
 
 /**
  * The 5-minute tick, in priority order: publish due posts, flush IndexNow, drain the render fallback
- * queue, advance running backups. One batched probe per shard finds every kind of work, so an idle
+ * queue, check due links, advance running backups. One batched probe per shard finds every kind of work, so an idle
  * tick costs one D1 query per shard.
  */
 export async function tick(env: Env, now: number, opts: TickOptions = {}): Promise<TickResult> {
@@ -97,6 +100,7 @@ export async function tick(env: Env, now: number, opts: TickOptions = {}): Promi
     rendered: 0,
     indexNow: 0,
     backupSteps: 0,
+    linksChecked: 0,
     deferred: [],
     errors: [],
     usage: meter.used,
@@ -121,11 +125,12 @@ export async function tick(env: Env, now: number, opts: TickOptions = {}): Promi
     for (const shard of shards(m)) {
       if (!meter.fits({ d1: 1, internal: 1 })) return void defer('probe');
       const db = shardBinding(m, shard);
-      const [inr, due, rq, bk] = await db.batch([
+      const [inr, due, rq, bk, lk] = await db.batch([
         db.prepare(SQL_INDEXNOW_SITES).bind(MAX_SITES_PER_TICK),
         db.prepare(SYSTEM_SQL.dueScheduled).bind(now, MAX_PUBLISH_PER_TICK),
         db.prepare(SYSTEM_SQL.renderQueue).bind(MAX_RENDERS_PER_TICK),
         db.prepare(SYSTEM_SQL.runningBackup),
+        db.prepare(SYSTEM_SQL.linksDue).bind(now, LINKS_PER_PROBE),
       ]);
       probes.push({
         shard,
@@ -133,6 +138,7 @@ export async function tick(env: Env, now: number, opts: TickOptions = {}): Promi
         due: (due?.results ?? []) as unknown as Due[],
         renders: (rq?.results ?? []) as unknown as Queued[],
         backup: (bk?.results[0] as BackupRow | undefined) ?? null,
+        links: (lk?.results ?? []) as unknown as DueLink[],
       });
     }
   });
@@ -167,6 +173,23 @@ export async function tick(env: Env, now: number, opts: TickOptions = {}): Promi
     const limit = out.published ? 1 : MAX_RENDERS_PER_TICK;
     const queued = probes.flatMap((p) => p.renders.map((r) => ({ ...r, shard: p.shard })));
     out.rendered = await drainQueued(m, queued.slice(0, limit), meter, () => defer('render'));
+  });
+
+  await run('links', async () => {
+    const fetcher = meterFetch(meter, opts.fetcher);
+    let external = MAX_EXTERNAL_PER_TICK;
+    for (const p of probes) {
+      if (!p.links.length) continue;
+      if (!meter.fits({ d1: 2, internal: 2 })) return void defer('links');
+      const r = await checkDueLinks(shardBinding(m, p.shard), p.links, now, {
+        fetcher,
+        meter,
+        maxExternal: external,
+      });
+      external -= p.links.filter((l) => !l.internal).length;
+      out.linksChecked += r.checked;
+      if (r.checked < p.links.length) defer('links');
+    }
   });
 
   await run('backup', async () => {

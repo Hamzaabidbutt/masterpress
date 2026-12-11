@@ -24,10 +24,12 @@ import {
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
-import { batchWithBump } from '../core/publish-versions';
+import { type BumpOpts, batchWithBump } from '../core/publish-versions';
+import { scopesForPostChange } from '../core/versions';
 import { type MediaRecord, mediaDal } from '../db/dal/media';
 import { mediaBase } from '../lib/media-url';
 import { clock } from '../lib/time';
+import { dropStored, enqueueRender } from '../public/invalidate';
 import { type AppEnv, audit, type Ctx, contentDb, readJson, requireCap, sameDb } from './context';
 
 export const mediaRoutes = new Hono<AppEnv>();
@@ -231,13 +233,60 @@ mediaRoutes.get('/media/:id', async (c) => {
   return c.json({ media: present(c, r) });
 });
 
+/** Most pages one media edit re-renders individually; beyond that the site's generation is bumped. */
+const MEDIA_PAGE_LIMIT = 50;
+
+/**
+ * Alt text / caption / title show on pages that use the image: re-render exactly those. Site-wide uses
+ * (logo, icon, default share image) or very many posts bump the generation; otherwise the listings that
+ * show the posts' cards (their types and terms) are bumped and the posts' own stored pages re-rendered.
+ */
+async function invalidateMediaPages(c: Ctx, mediaId: number, now: number) {
+  const site = c.get('site');
+  const use = await media(c).publicUsage(mediaId, MEDIA_PAGE_LIMIT);
+  if (!use.siteWide && !use.posts.length) return;
+  const bump: BumpOpts =
+    use.siteWide || use.many
+      ? { generation: true }
+      : {
+          scopes: [
+            ...new Set(use.posts.flatMap((p) => scopesForPostChange(p.type, [], []))),
+            ...use.featuredTypes.map((t) => `type:${t}`),
+            ...use.termIds.map((t) => `term:${t}`),
+          ],
+        };
+  await batchWithBump(c.get('cdb'), contentDb(c), site.id, [], bump, now, sameDb(c));
+  if (bump.generation) return; // every stored page is stale by generation and re-renders on its next visit
+  await dropStored(
+    c.env,
+    site.id,
+    use.posts.map((p) => p.path),
+  );
+  c.executionCtx.waitUntil(
+    (async () => {
+      for (const p of use.posts) await enqueueRender(c.env, contentDb(c), site.id, p.id, now);
+    })(),
+  );
+}
+
 mediaRoutes.patch('/media/:id', async (c) => {
   const m = media(c);
   const r = await m.get(idParam(c));
   if (!r) throw bad('Media not found', 404);
   if (!mayModify(c, r)) throw bad('You cannot edit this file', 403);
   const input = await readJson(c, MediaPatch);
-  const updated = await m.update(r.id, input, clock.now());
+  const now = clock.now();
+  const updated = await m.update(r.id, input, now);
+  if (updated && (['alt', 'caption', 'title', 'credit'] as const).some((k) => updated[k] !== r[k])) {
+    await invalidateMediaPages(c, r.id, now);
+  }
+  await audit(c, {
+    siteId: c.get('site').id,
+    action: 'media.update',
+    entityType: 'media',
+    entityId: r.id,
+    meta: { fields: Object.keys(input) },
+  });
   return c.json({ media: present(c, updated ?? r) });
 });
 

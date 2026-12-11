@@ -481,11 +481,15 @@ function linkRows(prepared: PreparedSave): LinkRow[] {
   const out: LinkRow[] = [];
   for (const l of prepared.walk.links) {
     if (out.length >= 200) break;
-    if (!/^https?:\/\//i.test(l.href)) continue;
-    const h = urlHash(l.href);
+    // Absolute http(s) links, and root-relative paths (internal; checked against the database).
+    const rooted = l.href.startsWith('/') && !l.href.startsWith('//');
+    if (!rooted && !/^https?:\/\//i.test(l.href)) continue;
+    const u = rooted ? (l.href.split('#', 1)[0] ?? '') : l.href;
+    if (!u) continue;
+    const h = urlHash(u);
     if (seen.has(h)) continue;
     seen.add(h);
-    out.push({ h, u: l.href.slice(0, 2048), i: l.internal ? 1 : 0 });
+    out.push({ h, u: u.slice(0, 2048), i: rooted || l.internal ? 1 : 0 });
   }
   return out;
 }

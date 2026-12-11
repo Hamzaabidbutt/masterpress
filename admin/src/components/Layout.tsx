@@ -76,6 +76,7 @@ export function Layout({ children }: { children: ReactNode }) {
                 <>
                   <NavLink href="/seo">SEO</NavLink>
                   <NavLink href="/redirects">Redirects</NavLink>
+                  <NavLink href="/links">Broken links</NavLink>
                 </>
               )}
               {can('users.manage') && <NavLink href="/members">Members</NavLink>}

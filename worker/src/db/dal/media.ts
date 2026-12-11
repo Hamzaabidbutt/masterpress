@@ -128,6 +128,52 @@ export function mediaDal(d: D1Handle, siteId: number) {
       return r ? toRecord(r) : null;
     },
 
+    /**
+     * Where a media item shows on public pages: site-wide (logo, icon, default share image), as the
+     * featured image of published posts (+ their terms, for listing cards), or as a post's own share image.
+     * One D1 batch; at most `limit` posts.
+     */
+    publicUsage: async (id: number, limit: number) => {
+      const [site, featured, terms, og] = await d.batch([
+        d
+          .prepare(
+            `SELECT 1 AS x FROM settings WHERE site_id = ?1 AND (
+               (key = 'site.identity' AND (json_extract(value, '$.logoMediaId') = ?2 OR json_extract(value, '$.iconMediaId') = ?2))
+               OR (key = 'seo' AND json_extract(value, '$.social.imageId') = ?2))`,
+          )
+          .bind(siteId, id),
+        d
+          .prepare(
+            "SELECT id, type, path FROM posts WHERE site_id = ? AND featured_media_id = ? AND status = 'published' LIMIT ?",
+          )
+          .bind(siteId, id, limit + 1),
+        d
+          .prepare(
+            `SELECT DISTINCT term_id AS termId FROM post_terms WHERE site_id = ?1 AND post_id IN
+               (SELECT id FROM posts WHERE site_id = ?1 AND featured_media_id = ?2 AND status = 'published' LIMIT ?3)`,
+          )
+          .bind(siteId, id, limit + 1),
+        d
+          .prepare(
+            `SELECT p.id, p.type, p.path FROM seo_meta s JOIN posts p ON p.site_id = s.site_id AND p.id = s.object_id
+             WHERE s.site_id = ?1 AND s.object_type = 'post' AND json_extract(s.og, '$.imageId') = ?2
+               AND p.status = 'published' LIMIT ?3`,
+          )
+          .bind(siteId, id, limit + 1),
+      ]);
+      type P = { id: number; type: string; path: string | null };
+      const posts = new Map<number, P>();
+      for (const p of [...(featured?.results ?? []), ...(og?.results ?? [])] as P[]) posts.set(p.id, p);
+      return {
+        siteWide: !!site?.results.length,
+        posts: [...posts.values()],
+        /** More users than `limit`: callers fall back to a generation bump. */
+        many: (featured?.results.length ?? 0) > limit || (og?.results.length ?? 0) > limit,
+        featuredTypes: [...new Set(((featured?.results ?? []) as P[]).map((p) => p.type))],
+        termIds: ((terms?.results ?? []) as Array<{ termId: number }>).map((t) => t.termId),
+      };
+    },
+
     usedAsFeaturedOnPublished: async (id: number) =>
       !!(await d
         .prepare(

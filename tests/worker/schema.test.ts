@@ -9,6 +9,7 @@ import { env } from 'cloudflare:workers';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
+import { LINK_SQL } from '../../worker/src/api/links';
 import { BACKUP_TABLES, pageSql } from '../../worker/src/core/backup';
 import { SQL_SITE_BY_HOST, SQL_SITE_BY_ID } from '../../worker/src/core/site';
 import { SQL_VERSIONS } from '../../worker/src/core/version-store';
@@ -140,6 +141,15 @@ describe('query plans', () => {
       ['[1,2,3]', 1],
     ],
     ['running backup (cron)', SYSTEM_SQL.runningBackup, []],
+    ['due links (cron)', SYSTEM_SQL.linksDue, [1, 40]],
+    ['broken links report', LINK_SQL.broken, [1, 500]],
+    ['unreachable links report', LINK_SQL.unreachable, [1, 500]],
+    ['links summary', LINK_SQL.summary, [1]],
+    [
+      'posts showing a media item',
+      "SELECT id, type, path FROM posts WHERE site_id = ? AND featured_media_id = ? AND status = 'published' LIMIT ?",
+      [1, 2, 51],
+    ],
     [
       'backup retention',
       "SELECT id FROM backups WHERE site_id = ? AND status = 'done' ORDER BY started_at DESC LIMIT -1 OFFSET ?",

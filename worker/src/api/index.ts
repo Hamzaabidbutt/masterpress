@@ -5,6 +5,7 @@ import { appearanceRoutes } from './appearance';
 import { authRoutes } from './auth';
 import { backupRoutes } from './backups';
 import { type AppEnv, adminHeaders, csrf, dbSession, sessionLoader, siteContext } from './context';
+import { linkRoutes } from './links';
 import { mediaRoutes } from './media';
 import { memberRoutes } from './members';
 import { modelRoutes } from './model';
@@ -32,6 +33,7 @@ siteRoutes.route('/', mediaRoutes);
 siteRoutes.route('/', appearanceRoutes);
 siteRoutes.route('/', seoRoutes);
 siteRoutes.route('/', backupRoutes);
+siteRoutes.route('/', linkRoutes);
 adminApp.route('/api/v1/site', siteRoutes);
 
 // SPA: every client-side route under /admin/ gets the same shell.
