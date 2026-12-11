@@ -81,6 +81,7 @@ export function Layout({ children }: { children: ReactNode }) {
               )}
               {can('users.manage') && <NavLink href="/members">Members</NavLink>}
               {can('backups.manage') && <NavLink href="/backups">Backups</NavLink>}
+              {can('usage.view') && !me?.user.isSuperadmin && <NavLink href="/usage">Usage</NavLink>}
             </>
           )}
           {me?.user.isSuperadmin && (
@@ -89,6 +90,7 @@ export function Layout({ children }: { children: ReactNode }) {
                 Network
               </div>
               <NavLink href="/network">Sites &amp; invites</NavLink>
+              <NavLink href="/usage">Usage</NavLink>
             </>
           )}
         </nav>

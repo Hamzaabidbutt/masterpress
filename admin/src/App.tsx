@@ -23,6 +23,7 @@ const SeoSettings = lazy(() => import('./routes/SeoSettings'));
 const Redirects = lazy(() => import('./routes/Redirects'));
 const Backups = lazy(() => import('./routes/Backups'));
 const Links = lazy(() => import('./routes/Links'));
+const Usage = lazy(() => import('./routes/Usage'));
 
 export function App() {
   const { me, loading, site } = useSession();
@@ -44,6 +45,7 @@ export function App() {
                 <Switch>
                   <Route path="/network" component={Network} />
                   <Route path="/account" component={Account} />
+                  <Route path="/usage" component={Usage} />
                   {!site ? (
                     <Route>
                       <Empty>You are not a member of any site yet.</Empty>

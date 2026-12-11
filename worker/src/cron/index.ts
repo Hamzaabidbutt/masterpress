@@ -11,6 +11,7 @@ import { auditStatement } from '../auth/audit';
 import { type BackupRow, STEP_COST, stepBackup } from '../core/backup';
 import { checkDueLinks, type DueLink, LINKS_PER_PROBE, MAX_EXTERNAL_PER_TICK } from '../core/links';
 import { batchWithBump } from '../core/publish-versions';
+import { USAGE_KEEP_DAYS, usageStatement, utcDay } from '../core/usage';
 import { scopesForPostChange } from '../core/versions';
 import { shardBinding } from '../db/client';
 import { postsDal } from '../db/dal/posts';
@@ -201,6 +202,22 @@ export async function tick(env: Env, now: number, opts: TickOptions = {}): Promi
     }
   });
 
+  // One upsert records what this tick did (never per page view: the free plan allows 100k row writes a day).
+  await run('usage', async () => {
+    if (!meter.fits({ d1: 1, internal: 1 })) return;
+    await usageStatement(m.DB, now, {
+      'cron.ticks': 1,
+      'cron.d1': meter.used.d1 + 1,
+      'cron.fetch': meter.used.fetch,
+      'cron.published': out.published,
+      'cron.rendered': out.rendered,
+      'cron.indexnow': out.indexNow,
+      'cron.links': out.linksChecked,
+      'cron.backup_steps': out.backupSteps,
+      'cron.deferred': out.deferred.length,
+    }).run();
+  });
+
   return out;
 }
 
@@ -355,6 +372,8 @@ export async function nightly(env: Env, now: number, opts: { meter?: Meter } = {
     m.DB.prepare(
       "DELETE FROM auth_throttle WHERE window_start < ?1 OR (key >= 'chal:' AND key < 'chal;' AND window_start < ?2)",
     ).bind(now - 86400, now - 600),
+    m.DB.prepare('DELETE FROM usage_daily WHERE day < ?').bind(utcDay(now - USAGE_KEEP_DAYS * 86400)),
+    usageStatement(m.DB, now, { 'nightly.runs': 1 }),
   ]);
   return {
     purged,

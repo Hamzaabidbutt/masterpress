@@ -10,6 +10,7 @@ import { getTableColumns, getTableName } from 'drizzle-orm';
 import { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 import { LINK_SQL } from '../../worker/src/api/links';
+import { SITE_USAGE_SQL } from '../../worker/src/api/usage';
 import { BACKUP_TABLES, pageSql } from '../../worker/src/core/backup';
 import { SQL_SITE_BY_HOST, SQL_SITE_BY_ID } from '../../worker/src/core/site';
 import { SQL_VERSIONS } from '../../worker/src/core/version-store';
@@ -142,6 +143,16 @@ describe('query plans', () => {
     ],
     ['running backup (cron)', SYSTEM_SQL.runningBackup, []],
     ['due links (cron)', SYSTEM_SQL.linksDue, [1, 40]],
+    [
+      'usage history',
+      'SELECT day, metric, value FROM usage_daily WHERE day >= ? ORDER BY day DESC',
+      ['2026-01-01'],
+    ],
+    ...Object.entries(SITE_USAGE_SQL).map(([k, sql]): [string, string, unknown[]] => [
+      `site usage: ${k}`,
+      sql,
+      [1],
+    ]),
     ['broken links report', LINK_SQL.broken, [1, 500]],
     ['unreachable links report', LINK_SQL.unreachable, [1, 500]],
     ['links summary', LINK_SQL.summary, [1]],

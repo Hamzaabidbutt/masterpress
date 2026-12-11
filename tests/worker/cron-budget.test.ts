@@ -207,7 +207,7 @@ describe('5-minute tick under load', () => {
     expect(out.published).toBe(6);
   });
 
-  it('a tick with nothing to do costs one query per shard', async () => {
+  it('a tick with nothing to do costs one query per shard, plus its usage record', async () => {
     await env.DB.batch([
       env.DB.prepare('DELETE FROM render_queue'),
       env.DB.prepare('DELETE FROM indexnow_queue'),
@@ -215,7 +215,7 @@ describe('5-minute tick under load', () => {
     const meter = new Meter();
     const out = await tick({ ...env, ...tenShards(env) } as typeof env, now() - 86400 * 365, { meter });
     expect(out).toMatchObject({ published: 0, rendered: 0, indexNow: 0, deferred: [] });
-    expect(meter.used).toEqual({ d1: 10, fetch: 0, internal: 10 });
+    expect(meter.used).toEqual({ d1: 11, fetch: 0, internal: 11 });
   });
 });
 

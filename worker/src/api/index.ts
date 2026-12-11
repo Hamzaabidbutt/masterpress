@@ -13,6 +13,7 @@ import { networkRoutes } from './network';
 import { postRoutes } from './posts';
 import { seoRoutes } from './seo';
 import { serveShell } from './shell';
+import { networkUsageRoutes, siteUsageRoutes } from './usage';
 
 export type { AppEnv } from './context';
 
@@ -23,6 +24,7 @@ adminApp.use('/api/*', dbSession, csrf, sessionLoader);
 
 adminApp.get('/api/v1/health', (c) => c.json({ ok: true }));
 adminApp.route('/api/v1/auth', authRoutes);
+adminApp.route('/api/v1/network', networkUsageRoutes);
 adminApp.route('/api/v1/network', networkRoutes);
 const siteRoutes = new Hono<AppEnv>();
 siteRoutes.use('*', siteContext);
@@ -34,6 +36,7 @@ siteRoutes.route('/', appearanceRoutes);
 siteRoutes.route('/', seoRoutes);
 siteRoutes.route('/', backupRoutes);
 siteRoutes.route('/', linkRoutes);
+siteRoutes.route('/', siteUsageRoutes);
 adminApp.route('/api/v1/site', siteRoutes);
 
 // SPA: every client-side route under /admin/ gets the same shell.

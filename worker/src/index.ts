@@ -62,6 +62,8 @@ export default {
   async queue(batch, env, _ctx) {
     const { renderPostToStore } = await import('./public/invalidate');
     const { Meter, meterEnv, RENDER_COST } = await import('./cron/budget');
+    const { usageStatement } = await import('./core/usage');
+    let renders = 0;
     // Same per-invocation budget as cron: a render that might not fit is retried by the next consumer run.
     const meter = new Meter();
     const m = meterEnv(env, meter);
@@ -71,7 +73,8 @@ export default {
         continue;
       }
       try {
-        if (msg.body.kind === 'render-post') await renderPostToStore(m, msg.body.siteId, msg.body.postId);
+        if (msg.body.kind === 'render-post' && (await renderPostToStore(m, msg.body.siteId, msg.body.postId)))
+          renders++;
         // sitemap / feed / indexnow / llms fan-out arrive with Phases 4–5.
         msg.ack();
       } catch (e) {
@@ -79,5 +82,12 @@ export default {
         msg.retry({ delaySeconds: 30 });
       }
     }
+    if (meter.fits({ d1: 1 }))
+      await usageStatement(env.DB, Math.floor(Date.now() / 1000), {
+        'queue.batches': 1,
+        'queue.renders': renders,
+      })
+        .run()
+        .catch(() => {});
   },
 } satisfies ExportedHandler<Env, FanoutMessage>;
