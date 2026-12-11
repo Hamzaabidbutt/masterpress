@@ -10,6 +10,7 @@
     "vitest": "^4.1.0"
   },
   "scripts": {
-    "test": "vitest run --config vitest.scripts.config.ts"
+    "test": "vitest run --config vitest.scripts.config.ts",
+    "e2e": "tsx e2e/editor.e2e.ts"
   }
 }

@@ -13,6 +13,7 @@
     "lint": "biome check .",
     "format": "biome format --write .",
     "test": "pnpm -r test",
+    "e2e": "pnpm --filter @masterpress/admin build && pnpm --filter @masterpress/tests e2e",
     "bench": "pnpm --filter @masterpress/shared bench",
     "bootstrap": "tsx scripts/setup.ts",
     "invite": "tsx scripts/invite.ts",

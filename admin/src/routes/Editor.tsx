@@ -51,6 +51,16 @@ const EMPTY_DOC: JSONContent = { type: 'doc', content: [{ type: 'paragraph' }] }
 const LOCAL_EVERY_MS = 5_000;
 const SERVER_EVERY_MS = 60_000;
 
+type Notice = { tone: 'error' | 'success' | 'info'; text: string };
+/** One-shot message handed from the "new post" editor to the "edit post" editor after the first save. */
+let flash: { postId: number; notice: Notice } | null = null;
+function takeFlash(postId: number | undefined): Notice | null {
+  if (!flash || flash.postId !== postId) return null;
+  const n = flash.notice;
+  flash = null;
+  return n;
+}
+
 export default function EditorRoute({ id, type }: { id?: number; type?: string }) {
   const { site } = useSession();
   const data = useLoad(async () => {
@@ -136,7 +146,7 @@ function EditorForm({
   const [scheduleAt, setScheduleAt] = useState(p?.scheduledFor ? toLocalInput(p.scheduledFor) : '');
   const [picker, setPicker] = useState<'content' | 'featured' | null>(null);
   const [saving, setSaving] = useState(false);
-  const [notice, setNotice] = useState<{ tone: 'error' | 'success' | 'info'; text: string } | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(() => takeFlash(p?.id));
   const [restoreOffer, setRestoreOffer] = useState<LocalDraft | null>(null);
   const [revisions, setRevisions] = useState<Array<{
     id: number;
@@ -292,6 +302,11 @@ function EditorForm({
       if (!postId) {
         await clearDraft(draftKey(siteId, `new-${typeInfo.name}`)).catch(() => undefined);
         setPostId(r.post.id);
+        // /new → /edit is a different route, so this editor unmounts: carry the notice across.
+        flash = {
+          postId: r.post.id,
+          notice: { tone: 'success', text: `${LABEL[r.post.status as PostStatus] ?? 'Saved'}.${extra}` },
+        };
         navigate(`/edit/${r.post.id}`, { replace: true });
       }
     } catch (e) {

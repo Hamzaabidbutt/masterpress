@@ -42,13 +42,14 @@ and prints a one-time passkey invite. Re-running it is safe.
 
 ## Everyday commands
 
-| Command                                                                     | What it does                                                                                                         |
-| --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `pnpm invite you@example.com --superadmin`                                  | One-time passkey invite (account recovery too). `--site <handle> --role editor` for site members, `--local` for dev. |
-| `CF_API_TOKEN=… pnpm waf --zone example.com --admin-host admin.example.com` | Installs the free-plan WAF rules (3 custom + 1 rate limit). `--print` shows the expressions to paste by hand.        |
-| `pnpm test`                                                                 | Worker tests (in workerd with D1), shared-package tests, script tests.                                               |
-| `pnpm bench`                                                                | Publish-path CPU benchmark (gate: p99 ≤ 5 ms at 5,000 words).                                                        |
-| `pnpm typecheck` / `pnpm lint`                                              | TypeScript and Biome.                                                                                                |
+| Command                                                                     | What it does                                                                                                          |
+| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `pnpm invite you@example.com --superadmin`                                  | One-time passkey invite (account recovery too). `--site <handle> --role editor` for site members, `--local` for dev.  |
+| `CF_API_TOKEN=… pnpm waf --zone example.com --admin-host admin.example.com` | Installs the free-plan WAF rules (3 custom + 1 rate limit). `--print` shows the expressions to paste by hand.         |
+| `pnpm test`                                                                 | Worker tests (in workerd with D1), shared-package tests, script tests.                                                |
+| `pnpm e2e`                                                                  | Browser flow against a real `wrangler dev` on a throwaway database: invite → passkey → site → post + image → publish. |
+| `pnpm bench`                                                                | Publish-path CPU benchmark (gate: p99 ≤ 5 ms at 5,000 words).                                                         |
+| `pnpm typecheck` / `pnpm lint`                                              | TypeScript and Biome.                                                                                                 |
 
 ## Security notes
 

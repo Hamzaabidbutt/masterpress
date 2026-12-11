@@ -1,0 +1,211 @@
+/**
+ * End-to-end editor flow against a real `wrangler dev` (local D1/R2/KV in a throwaway directory):
+ * invite → passkey registration (CDP virtual authenticator) → create site → write a post with a heading
+ * and an uploaded image (encoded to AVIF/WebP in the browser) → publish → reload → sign out → passkey
+ * sign-in. Fails on any page error or CSP violation.
+ *
+ *   pnpm --filter @masterpress/tests e2e          (needs `pnpm build` first and a Playwright Chromium)
+ */
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { deflateSync } from 'node:zlib';
+import { buildInvite } from '../../scripts/lib/invite-sql';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright') as typeof import('playwright');
+
+const ROOT = path.resolve(import.meta.dirname, '../..');
+const WORKER = path.join(ROOT, 'worker');
+const PORT = Number(process.env.E2E_PORT ?? 8799);
+const BASE = `http://localhost:${PORT}`;
+const persist = mkdtempSync(path.join(tmpdir(), 'mp-e2e-'));
+const wranglerBin = path.join(WORKER, 'node_modules/.bin/wrangler');
+
+function wrangler(args: string[]) {
+  execFileSync(wranglerBin, args, { cwd: WORKER, stdio: 'pipe', env: { ...process.env, CI: '1' } });
+}
+
+/** A small valid RGB PNG (gradient), so the browser has something real to decode and re-encode. */
+function png(w: number, h: number): Buffer {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (b: Buffer) => {
+    let c = 0xffffffff;
+    for (const x of b) c = crcTable[(c ^ x) & 0xff]! ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type), data]);
+    const c = Buffer.alloc(4);
+    c.writeUInt32BE(crc(td));
+    return Buffer.concat([len, td, c]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const o = y * (w * 3 + 1) + 1 + x * 3;
+      raw[o] = (x * 255) / w;
+      raw[o + 1] = (y * 255) / h;
+      raw[o + 2] = 160;
+    }
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+async function waitForHealth(child: ChildProcess) {
+  for (let i = 0; i < 120; i++) {
+    if (child.exitCode !== null) throw new Error('wrangler dev exited early');
+    try {
+      const r = await fetch(`${BASE}/api/v1/health`, { headers: { host: `localhost:${PORT}` } });
+      if (r.ok) return;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw new Error('wrangler dev did not become ready');
+}
+
+function step(name: string) {
+  console.log(`  • ${name}`);
+}
+
+async function main() {
+  step('migrating a fresh local database');
+  wrangler(['d1', 'migrations', 'apply', 'DB', '--local', '--persist-to', persist]);
+  const inv = buildInvite({ email: 'e2e-admin@example.com', superadmin: true });
+  wrangler(['d1', 'execute', 'DB', '--local', '--persist-to', persist, '--command', inv.sql]);
+
+  step(`starting wrangler dev on :${PORT}`);
+  const dev = spawn(
+    wranglerBin,
+    [
+      'dev',
+      '--port',
+      String(PORT),
+      '--persist-to',
+      persist,
+      '--var',
+      'SESSION_SECRET:e2e-session-secret-0123456789abcdef',
+      '--show-interactive-dev-session=false',
+    ],
+    { cwd: WORKER, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CI: '1' } },
+  );
+  let devLog = '';
+  dev.stdout?.on('data', (d) => (devLog += d));
+  dev.stderr?.on('data', (d) => (devLog += d));
+
+  const browser = await chromium.launch();
+  const problems: string[] = [];
+  try {
+    await waitForHealth(dev);
+    const ctx = await browser.newContext({ baseURL: BASE });
+    const page = await ctx.newPage();
+    page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+    page.on('console', (m) => {
+      if (m.type() === 'error' && /Content Security Policy|Refused to/i.test(m.text()))
+        problems.push(`csp: ${m.text()}`);
+    });
+
+    // Virtual platform authenticator with resident keys + user verification (a passkey).
+    const cdp = await ctx.newCDPSession(page);
+    await cdp.send('WebAuthn.enable');
+    await cdp.send('WebAuthn.addVirtualAuthenticator', {
+      options: {
+        protocol: 'ctap2',
+        transport: 'internal',
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        automaticPresenceSimulation: true,
+      },
+    });
+
+    step('accepting the invite with a new passkey');
+    await page.goto(`/admin/invite#${inv.token}`);
+    await page.fill('#name', 'E2E Admin');
+    await page.getByRole('button', { name: 'Create passkey and continue' }).click();
+    await page.getByText('You are not a member of any site yet.').waitFor();
+
+    step('creating a site');
+    await page.getByRole('link', { name: 'Sites & invites' }).click();
+    await page.fill('#s-name', 'E2E Blog');
+    await page.fill('#s-handle', 'e2e-blog');
+    await page.getByRole('button', { name: 'Create site' }).click();
+    await page.getByRole('cell', { name: 'E2E Blog' }).waitFor();
+
+    step('writing a post');
+    await page.goto('/admin/new/post');
+    await page.fill('#title', 'Hello from Playwright');
+    const body = page.getByRole('textbox', { name: 'Content' });
+    await body.click();
+    await page.keyboard.type('An opening paragraph written by a robot.');
+    await page.keyboard.press('Enter');
+    await page.getByRole('button', { name: 'Heading 2' }).click();
+    await page.keyboard.type('A section');
+    await page.keyboard.press('Enter');
+
+    step('uploading an image (browser-side AVIF/WebP encode) and inserting it');
+    await page.getByRole('button', { name: 'Image', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Choose an image' });
+    await dialog
+      .locator('input[type=file]')
+      .setInputFiles({ name: 'Gradient Test.png', mimeType: 'image/png', buffer: png(700, 400) });
+    await dialog
+      .getByRole('button', { name: /gradient-test|Gradient Test/i })
+      .first()
+      .click({ timeout: 60_000 });
+    await body.locator('img').waitFor();
+
+    step('publishing');
+    await page.getByRole('button', { name: 'Publish' }).click();
+    await page.getByText(/^Published\./).waitFor();
+    await page.waitForURL(/\/admin\/edit\/\d+$/);
+    await page.getByText('/hello-from-playwright').first().waitFor();
+
+    step('reloading: content, image and status persisted');
+    await page.reload();
+    await page.getByRole('heading', { name: 'A section' }).waitFor();
+    const src = await page.getByRole('textbox', { name: 'Content' }).locator('img').getAttribute('src');
+    if (!src || !/\/s\/\d+\/\d{4}\/\d{2}\/[a-f0-9]{16}\/gradient-test-700\.webp$/.test(src))
+      throw new Error(`unexpected image src ${src}`);
+    if ((await page.locator('#title').inputValue()) !== 'Hello from Playwright')
+      throw new Error('title lost');
+
+    step('signing out and back in with the passkey');
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await page.getByRole('button', { name: 'Sign in with a passkey' }).click();
+    await page.getByRole('link', { name: 'Hello from Playwright' }).waitFor();
+
+    if (problems.length) throw new Error(`Browser problems:\n${problems.join('\n')}`);
+    console.log('e2e: editor flow passed');
+  } catch (e) {
+    console.error(devLog.split('\n').slice(-40).join('\n'));
+    if (problems.length) console.error(problems.join('\n'));
+    throw e;
+  } finally {
+    await browser.close();
+    dev.kill('SIGTERM');
+    rmSync(persist, { recursive: true, force: true });
+  }
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
