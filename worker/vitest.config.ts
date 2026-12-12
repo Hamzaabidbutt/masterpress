@@ -9,6 +9,8 @@ export default defineConfig(async () => {
       cloudflareTest({
         wrangler: { configPath: './wrangler.jsonc' },
         miniflare: {
+          // A second content shard, so every feature is also exercised on a site outside the control DB.
+          d1Databases: ['DB_2'],
           bindings: {
             TEST_MIGRATIONS: migrations,
             ENVIRONMENT: 'test',

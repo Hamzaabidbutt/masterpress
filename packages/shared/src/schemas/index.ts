@@ -33,10 +33,15 @@ export const SiteCreate = z.object({
   timezone: z.string().min(1).max(64).default('UTC'),
   theme: z.literal('atlas').default('atlas'),
   primaryHostname: Hostname.optional(),
+  /** Content database binding for the new site (DB, DB_2…DB_10); default DB. Cannot change later. */
+  shard: z
+    .string()
+    .regex(/^DB(_([2-9]|10))?$/, 'DB or DB_2…DB_10')
+    .default('DB'),
 });
 export type SiteCreate = z.infer<typeof SiteCreate>;
 
-export const SiteUpdate = SiteCreate.omit({ handle: true, primaryHostname: true })
+export const SiteUpdate = SiteCreate.omit({ handle: true, primaryHostname: true, shard: true })
   .partial()
   .extend({ status: z.enum(['active', 'maintenance', 'archived']).optional() });
 

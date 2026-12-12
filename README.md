@@ -156,6 +156,24 @@ and prints a one-time passkey invite. Re-running it is safe.
 
 `ADMIN_HOST` is the passkey relying-party ID: choose it once. Changing it later invalidates every passkey.
 
+### More databases
+
+A free D1 database holds 500 MB (see **D1 storage** on the Usage page). When the first one fills up, add
+another:
+
+```bash
+pnpm shard add
+```
+
+```bash
+pnpm deploy
+```
+
+`pnpm shard add` creates `masterpress-2` (up to `masterpress-10`), binds it as `DB_2` in
+`worker/wrangler.jsonc` and applies the migrations. After the deploy, **Network › Create a site** offers a
+**Database** choice. Existing sites stay where they are: a site's database is chosen when it is created.
+`--local` adds one for `pnpm dev`; `pnpm shard list` shows what is bound.
+
 ## Everyday commands
 
 | Command                                                                     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |

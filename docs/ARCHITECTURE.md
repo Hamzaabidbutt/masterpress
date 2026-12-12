@@ -255,7 +255,7 @@ masterpress/
 └─ scripts/
    ├─ setup.ts                  # `pnpm bootstrap` (pnpm reserves `setup`): create D1/KV/R2/Queue → patch wrangler.jsonc ids → migrate → seed → superadmin invite
    ├─ invite.ts                 # create superadmin/user invite (recovery)
-   ├─ add-shard.ts              # create DB_N and move a site to it
+   ├─ shard.ts                  # pnpm shard add: create and bind DB_N (new sites only)
    └─ build-assets.ts           # build themes CSS (hashed) + admin → worker/dist-assets
 ```
 
@@ -899,3 +899,15 @@ Still open (not blocking; config only):
      and usage pages.
   10. Known gaps: migrations are applied only to `DB` by the setup script, not to extra shards `DB_2…`
       (Phase 6); imported comments are counted but not imported (comments are off by default).
+
+### Rev 7 notes (Phase 6)
+
+1. Extra content databases work end to end. `pnpm shard add` creates `masterpress-<n>`, binds it as
+   `DB_<n>` (the free plan allows ten databases) and migrates it; `pnpm bootstrap` migrates every bound
+   database and fills in the ids of ones added with `--local`. A site's database is chosen when it is
+   created (Network › Create a site, `GET /api/v1/network/shards` lists sizes and site counts); sites are
+   never moved. Fixed on the way: a new site's domain row was written to its content database instead of
+   the control database, and a user's new display name never reached the `authors` rows behind bylines (it
+   now updates every database and bumps the generation of each affected site). A test runs a whole site on
+   `DB_2`: import, public pages, admin API, monitor flush, cron publish and link check, backup, rename,
+   and isolation from `DB`.

@@ -9,6 +9,8 @@
  *    "Account Analytics: Read") and CF_ACCOUNT_ID; answers are cached for 5 minutes in the Cache API
  *    (free, no KV writes). Analytics are adaptive-sampled estimates, not billing figures.
  */
+
+import { shardNames } from '../db/client';
 import type { Env } from '../env';
 
 /** Workers Free plan allowances (developers.cloudflare.com/workers/platform/pricing, Dec 2026). */
@@ -74,9 +76,8 @@ export async function usageHistory(db: D1Database, now: number, days = 14): Prom
 
 /** Size of every bound D1 database (one trivial query each; D1 reports the size in its result meta). */
 export async function databaseSizes(env: Env): Promise<Array<{ binding: string; bytes: number | null }>> {
-  const names = ['DB', ...Object.keys(env).filter((k) => /^DB_\d+$/.test(k))];
   return Promise.all(
-    names.map(async (binding) => {
+    shardNames(env).map(async (binding) => {
       try {
         const r = await (env as unknown as Record<string, D1Database>)[binding]!.prepare('SELECT 1').run();
         const size = (r.meta as { size_after?: number }).size_after;

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Button, Card, Field, Input, PageHeader, Spinner } from '../components/ui';
+import { Alert, Button, Card, Field, Input, PageHeader, Select, Spinner } from '../components/ui';
 import { errorMessage, get, post } from '../lib/api';
 import { useLoad, useSession } from '../lib/session';
 import { InviteBox } from './Members';
@@ -10,7 +10,16 @@ interface SiteRow {
   handle: string;
   status: string;
   primaryHost: string | null;
+  shard: string;
 }
+
+interface Shard {
+  name: string;
+  bytes: number | null;
+  sites: number;
+}
+
+const mb = (b: number) => `${(b / 1024 ** 2).toFixed(1)} MB`;
 
 export default function Network() {
   const { me, reload } = useSession();
@@ -18,6 +27,8 @@ export default function Network() {
   const [name, setName] = useState('');
   const [handle, setHandle] = useState('');
   const [host, setHost] = useState('');
+  const shards = useLoad(() => get<{ shards: Shard[]; limitBytes: number }>('/network/shards'), []);
+  const [shard, setShard] = useState('');
   const [error, setError] = useState('');
   if (!me?.user.isSuperadmin) return <Alert>Superadmins only.</Alert>;
   return (
@@ -37,6 +48,7 @@ export default function Network() {
                   <th className="px-4 py-2 font-medium">Handle</th>
                   <th className="px-4 py-2 font-medium">Domain</th>
                   <th className="px-4 py-2 font-medium">Status</th>
+                  <th className="px-4 py-2 font-medium">Database</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100">
@@ -46,6 +58,7 @@ export default function Network() {
                     <td className="px-4 py-2">{s.handle}</td>
                     <td className="px-4 py-2 text-zinc-500">{s.primaryHost ?? '—'}</td>
                     <td className="px-4 py-2">{s.status}</td>
+                    <td className="px-4 py-2 text-zinc-500">{s.shard}</td>
                   </tr>
                 ))}
               </tbody>
@@ -60,11 +73,17 @@ export default function Network() {
                 e.preventDefault();
                 setError('');
                 try {
-                  await post('/network/sites', { name, handle, primaryHostname: host || undefined });
+                  await post('/network/sites', {
+                    name,
+                    handle,
+                    primaryHostname: host || undefined,
+                    shard: shard || undefined,
+                  });
                   setName('');
                   setHandle('');
                   setHost('');
                   sites.reload();
+                  shards.reload();
                   await reload();
                 } catch (err) {
                   setError(errorMessage(err));
@@ -91,6 +110,22 @@ export default function Network() {
                   onChange={(e) => setHost(e.target.value)}
                 />
               </Field>
+              {(shards.data?.shards.length ?? 0) > 1 && (
+                <Field label="Database" id="s-shard" hint="(where its content is stored)">
+                  <Select id="s-shard" value={shard} onChange={(e) => setShard(e.target.value)}>
+                    <option value="">DB (default)</option>
+                    {shards
+                      .data!.shards.filter((d) => d.name !== 'DB')
+                      .map((d) => (
+                        <option key={d.name} value={d.name}>
+                          {d.name}
+                          {d.bytes !== null &&
+                            ` — ${mb(d.bytes)} of ${mb(shards.data!.limitBytes)}, ${d.sites} site${d.sites === 1 ? '' : 's'}`}
+                        </option>
+                      ))}
+                  </Select>
+                </Field>
+              )}
               <Button type="submit">Create site</Button>
               {error && <Alert>{error}</Alert>}
             </form>

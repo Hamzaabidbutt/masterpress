@@ -12,7 +12,11 @@ import {
   rateLimitRule,
 } from '../../scripts/lib/waf-rules';
 import {
+  addD1Binding,
+  d1Bindings,
+  d1Entries,
   hasPlaceholders,
+  nextShard,
   readVar,
   setAdminRoute,
   setD1Id,
@@ -107,6 +111,39 @@ describe('wrangler.jsonc patches', () => {
     );
     expect(() => setVar(s, 'ADMIN_HOST', 'x"; evil')).toThrow();
     expect(() => setD1Id(s, 'nope')).toThrow();
+  });
+
+  it('adds content shard bindings in order, keeping comments and ids', () => {
+    expect(d1Bindings(wranglerSrc)).toEqual(['DB']);
+    expect(nextShard(wranglerSrc)).toBe('DB_2');
+    const id2 = '22222222-2222-2222-2222-222222222222';
+    let s = addD1Binding(wranglerSrc, 'DB_2', 'masterpress-2', id2);
+    expect(addD1Binding(s, 'DB_2', 'masterpress-2', id2)).toBe(s);
+    s = addD1Binding(s, 'DB_3', 'masterpress-3', '00000000-0000-0000-0000-000000000000');
+    expect(d1Entries(s)).toEqual([
+      { binding: 'DB', name: 'masterpress', id: '00000000-0000-0000-0000-000000000000' },
+      { binding: 'DB_2', name: 'masterpress-2', id: id2 },
+      { binding: 'DB_3', name: 'masterpress-3', id: '00000000-0000-0000-0000-000000000000' },
+    ]);
+    expect(nextShard(s)).toBe('DB_4');
+    // Still valid JSON once comments are stripped, with the same migrations for every shard.
+    const parsed = JSON.parse(s.replace(/^\s*\/\/.*$/gm, '')) as {
+      d1_databases: Array<{ binding: string; migrations_dir: string }>;
+    };
+    expect(parsed.d1_databases.map((d) => d.migrations_dir)).toEqual(Array(3).fill('../migrations'));
+    expect(s.split('\n').filter((l) => l.trim().startsWith('//')).length).toBe(
+      wranglerSrc.split('\n').filter((l) => l.trim().startsWith('//')).length,
+    );
+    // setD1Id targets one binding only; remote setup fills in ids of shards added locally.
+    const d3 = '33333333-3333-3333-3333-333333333333';
+    const filled = setD1Id(setD1Id(s, '11111111-1111-1111-1111-111111111111'), d3, 'DB_3');
+    expect(d1Entries(filled).map((e) => e.id)).toEqual(['11111111-1111-1111-1111-111111111111', id2, d3]);
+    expect(hasPlaceholders(setKvId(filled, 'abcdefabcdefabcdefabcdefabcdef12'))).toBe(false);
+    expect(() => addD1Binding(s, 'DB_11', 'x', id2)).toThrow();
+    expect(() => addD1Binding(s, 'DB_4', 'Bad"name', id2)).toThrow();
+    let full = wranglerSrc;
+    for (let n = 2; n <= 10; n++) full = addD1Binding(full, `DB_${n}`, `masterpress-${n}`, id2);
+    expect(nextShard(full)).toBeNull();
   });
 
   it('admin custom-domain route is idempotent and skipped for workers.dev', () => {

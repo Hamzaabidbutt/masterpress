@@ -13,7 +13,7 @@ import { checkDueLinks, type DueLink, LINKS_PER_PROBE, MAX_EXTERNAL_PER_TICK } f
 import { batchWithBump } from '../core/publish-versions';
 import { USAGE_KEEP_DAYS, usageStatement, utcDay } from '../core/usage';
 import { scopesForPostChange } from '../core/versions';
-import { shardBinding } from '../db/client';
+import { shardBinding, shardNames } from '../db/client';
 import { postsDal } from '../db/dal/posts';
 import { SYSTEM_SQL } from '../db/dal/system';
 import type { Env } from '../env';
@@ -39,10 +39,7 @@ export async function runCron(env: Env, cron: string, now: number) {
   return tick(env, now);
 }
 
-/** Content shards bound to this Worker: DB plus any DB_n. */
-function shards(env: Env): string[] {
-  return ['DB', ...Object.keys(env).filter((k) => /^DB_\d+$/.test(k))];
-}
+const shards = shardNames;
 
 function groupBySite<T extends { siteId: number }>(rows: T[]): Map<number, T[]> {
   const m = new Map<number, T[]>();

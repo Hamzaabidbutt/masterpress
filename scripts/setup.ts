@@ -16,7 +16,15 @@ import path from 'node:path';
 import { runInvite } from './invite';
 import { EMAIL_RE } from './lib/invite-sql';
 import { isMain, log, parseArgs, ROOT, tryWrangler, WORKER, wrangler } from './lib/run';
-import { hasPlaceholders, setAdminRoute, setD1Id, setKvId, setVar } from './lib/wrangler-config';
+import {
+  d1Bindings,
+  d1Entries,
+  hasPlaceholders,
+  setAdminRoute,
+  setD1Id,
+  setKvId,
+  setVar,
+} from './lib/wrangler-config';
 
 const CONFIG = path.join(WORKER, 'wrangler.jsonc');
 const HOST_RE =
@@ -42,8 +50,10 @@ function local(flags: Record<string, string | true>) {
     log.ok('worker/.dev.vars: SESSION_SECRET generated (git-ignored)');
   } else log.ok('worker/.dev.vars already has SESSION_SECRET');
 
-  wrangler(['d1', 'migrations', 'apply', 'DB', '--local'], { quiet: true });
-  log.ok('Local D1 migrations applied');
+  for (const db of d1Bindings(readFileSync(CONFIG, 'utf8'))) {
+    wrangler(['d1', 'migrations', 'apply', db, '--local'], { quiet: true });
+    log.ok(`Local D1 migrations applied (${db})`);
+  }
 
   const email = typeof flags.email === 'string' ? flags.email : 'admin@example.com';
   log.step('First superadmin');
@@ -79,6 +89,15 @@ function remote(flags: Record<string, string | true>) {
     dbs = json(wrangler(['d1', 'list', '--json'], { quiet: true }));
   } else log.ok('D1 database masterpress already exists');
   const dbId = dbs.find((d) => d.name === 'masterpress')!.uuid;
+  // Extra content shards added with `pnpm shard add --local` have no id yet.
+  const shardIds = new Map<string, string>();
+  for (const e of d1Entries(readFileSync(CONFIG, 'utf8')).slice(1)) {
+    if (!dbs.some((d) => d.name === e.name)) {
+      ensure(`D1 database ${e.name} (${e.binding})`, ['d1', 'create', e.name]);
+      dbs = json(wrangler(['d1', 'list', '--json'], { quiet: true }));
+    }
+    shardIds.set(e.binding, dbs.find((d) => d.name === e.name)!.uuid);
+  }
 
   const kvTitles = ['masterpress-config', 'masterpress-CONFIG'];
   let kvs = json<Array<{ id: string; title: string }>>(
@@ -102,6 +121,7 @@ function remote(flags: Record<string, string | true>) {
   log.step('Writing worker/wrangler.jsonc');
   let cfg = readFileSync(CONFIG, 'utf8');
   cfg = setD1Id(cfg, dbId);
+  for (const [binding, id] of shardIds) cfg = setD1Id(cfg, id, binding);
   cfg = setKvId(cfg, kvId);
   cfg = setVar(cfg, 'ADMIN_HOST', adminHost);
   cfg = setVar(cfg, 'MEDIA_HOST', mediaHost);
@@ -112,7 +132,7 @@ function remote(flags: Record<string, string | true>) {
   log.ok(`D1 ${dbId}, KV ${kvId}, admin host ${adminHost}, media host ${mediaHost}`);
 
   log.step('Migrations');
-  wrangler(['d1', 'migrations', 'apply', 'DB', '--remote'], { input: 'y\n' });
+  for (const db of d1Bindings(cfg)) wrangler(['d1', 'migrations', 'apply', db, '--remote'], { input: 'y\n' });
 
   if (!flags['skip-deploy']) {
     log.step('Deploying');

@@ -10,9 +10,10 @@ import { createInvite, inviteUrl } from '../auth/invites';
 import { revokeAllSessions } from '../auth/sessions';
 import { bootstrapStatements } from '../core/bootstrap';
 import { normalizeHost, publishSiteConfig } from '../core/site';
+import { databaseSizes, FREE_LIMITS } from '../core/usage';
 import { versionStore } from '../core/version-store';
 import { bumpStatement, parseVersionsRow } from '../core/versions';
-import { shardBinding } from '../db/client';
+import { shardBinding, shardNames } from '../db/client';
 import { clock } from '../lib/time';
 import { type AppEnv, audit, type Ctx, readJson, requireSuperadmin } from './context';
 
@@ -48,6 +49,22 @@ function hostAllowed(c: Ctx, hostname: string) {
 }
 
 // ───────────── sites ─────────────
+/** Bound content databases with their size and site count, for the shard choice when creating a site. */
+networkRoutes.get('/shards', async (c) => {
+  const [sizes, counts] = await Promise.all([
+    databaseSizes(c.env),
+    c
+      .get('cdb')
+      .prepare('SELECT shard, COUNT(*) AS n FROM sites WHERE deleted_at IS NULL GROUP BY shard')
+      .all<{ shard: string; n: number }>(),
+  ]);
+  const n = new Map(counts.results.map((r) => [r.shard, r.n]));
+  return c.json({
+    limitBytes: FREE_LIMITS.d1DatabaseBytes,
+    shards: sizes.map((s) => ({ name: s.binding, bytes: s.bytes, sites: n.get(s.binding) ?? 0 })),
+  });
+});
+
 networkRoutes.get('/sites', async (c) => {
   const { results } = await c
     .get('cdb')
@@ -70,35 +87,45 @@ networkRoutes.post('/sites', async (c) => {
   if (host && (await db.prepare('SELECT 1 FROM domains WHERE hostname = ?').bind(host).first())) {
     throw new HTTPException(409, { message: 'That hostname is already attached to a site' });
   }
+  let content: D1Database;
+  try {
+    content = shardBinding(c.env, input.shard);
+  } catch {
+    throw new HTTPException(400, {
+      message: `${input.shard} is not bound in wrangler.jsonc (see pnpm shard)`,
+    });
+  }
   const site = await db
     .prepare(
-      `INSERT INTO sites (handle, name, theme, locale, timezone, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id, shard`,
+      `INSERT INTO sites (handle, name, theme, locale, timezone, shard, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, shard`,
     )
-    .bind(input.handle, input.name, input.theme, input.locale, input.timezone, now, now)
+    .bind(input.handle, input.name, input.theme, input.locale, input.timezone, input.shard, now, now)
     .first<{ id: number; shard: string }>();
   if (!site) throw new HTTPException(500, { message: 'Could not create site' });
 
-  const content = shardBinding(c.env, site.shard);
-  const stmts = bootstrapStatements(content, site.id, now);
-  if (host) {
-    stmts.push(
-      content
-        .prepare(
-          "INSERT INTO domains (site_id, hostname, is_primary, kind, status, created_at) VALUES (?, ?, 1, 'custom', 'pending', ?)",
-        )
-        .bind(site.id, host, now),
-    );
+  // Control rows (sites, domains) live in DB; the site's content lives in its shard. Two databases
+  // cannot share a transaction, so a failed content bootstrap removes the site row again.
+  try {
+    await content.batch(bootstrapStatements(content, site.id, now));
+  } catch (e) {
+    await db.prepare('DELETE FROM sites WHERE id = ?').bind(site.id).run();
+    throw e;
   }
-  // Control and content share the DB binding in v1; with separate shards the domain row goes to control.
-  await content.batch(stmts);
+  if (host)
+    await db
+      .prepare(
+        "INSERT INTO domains (site_id, hostname, is_primary, kind, status, created_at) VALUES (?, ?, 1, 'custom', 'pending', ?)",
+      )
+      .bind(site.id, host, now)
+      .run();
   await publishSiteConfig(c.env, site.id);
   await audit(c, {
     siteId: site.id,
     action: 'site.create',
     entityType: 'site',
     entityId: site.id,
-    meta: { handle: input.handle, host },
+    meta: { handle: input.handle, host, shard: input.shard },
   });
   return c.json({ site: await getSite(c, site.id) }, 201);
 });
@@ -302,9 +329,36 @@ networkRoutes.patch('/users/:id', async (c) => {
     .first();
   if (!row) throw new HTTPException(404, { message: 'User not found' });
   if (input.status === 'disabled') await revokeAllSessions(db, id);
+  if (input.displayName) await renameAuthor(c, id, input.displayName);
   await audit(c, { action: 'user.update', entityType: 'user', entityId: id, meta: input });
   return c.json({ user: row });
 });
+
+/**
+ * Bylines, author archives, feeds and JSON-LD read the per-site `authors` row, not `users`: copy a new
+ * display name to every shard and re-render the sites concerned (one generation bump each; renames are rare).
+ */
+async function renameAuthor(c: Ctx, userId: number, name: string) {
+  const now = clock.now();
+  const sites: number[] = [];
+  for (const shard of shardNames(c.env)) {
+    const { results } = await shardBinding(c.env, shard)
+      .prepare(
+        'UPDATE authors SET display_name = ? WHERE user_id = ? AND display_name != ? RETURNING site_id AS siteId',
+      )
+      .bind(name, userId, name)
+      .all<{ siteId: number }>();
+    sites.push(...results.map((r) => r.siteId));
+  }
+  if (!sites.length) return;
+  const db = c.get('cdb');
+  await db.batch(
+    sites.map((siteId) => {
+      const b = bumpStatement(siteId, { generation: true }, now);
+      return db.prepare(b.sql).bind(...b.params);
+    }),
+  );
+}
 
 // ───────────── invites (any site, or superadmin) ─────────────
 networkRoutes.post('/invites', async (c) => {

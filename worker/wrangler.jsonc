@@ -29,7 +29,7 @@
   },
 
   // Control DB (sites, users, sessions, memberships...) + content of sites whose shard is "DB".
-  // Add DB_2..DB_10 later with `pnpm tsx scripts/add-shard.ts` when a DB approaches the 500 MB free cap.
+  // Add DB_2..DB_10 with `pnpm shard add` when DB nears the 500 MB free cap; new sites can then be put on it.
   "d1_databases": [
     {
       "binding": "DB",

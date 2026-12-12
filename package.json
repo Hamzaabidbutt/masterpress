@@ -18,6 +18,7 @@
     "bootstrap": "tsx scripts/setup.ts",
     "invite": "tsx scripts/invite.ts",
     "waf": "tsx scripts/waf.ts",
+    "shard": "tsx scripts/shard.ts",
     "deploy": "pnpm --filter @masterpress/theme-atlas build:css && pnpm --filter @masterpress/admin build && pnpm --filter @masterpress/worker deploy",
     "dev:admin": "pnpm --filter @masterpress/admin watch"
   },
