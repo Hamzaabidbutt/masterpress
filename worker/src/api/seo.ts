@@ -8,7 +8,7 @@ import { RobotsDirectives } from '@masterpress/shared/schemas';
 import { parseSeoSettings, robotsContent, SeoSettings } from '@masterpress/shared/seo';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { z } from 'zod';
+import * as z from 'zod';
 import { type BumpOpts, batchWithBump } from '../core/publish-versions';
 import { appearanceDal } from '../db/dal/appearance';
 import { type RedirectInput, type RedirectRow, seoDal } from '../db/dal/seo';

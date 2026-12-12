@@ -14,11 +14,12 @@
     "format": "biome format --write .",
     "test": "pnpm -r test",
     "e2e": "pnpm --filter @masterpress/theme-atlas build:css && pnpm --filter @masterpress/admin build && pnpm --filter @masterpress/tests e2e",
-    "bench": "pnpm --filter @masterpress/shared bench",
+    "bench": "pnpm --filter @masterpress/shared bench && pnpm --filter @masterpress/shared bench:render",
     "bootstrap": "tsx scripts/setup.ts",
     "invite": "tsx scripts/invite.ts",
     "waf": "tsx scripts/waf.ts",
     "shard": "tsx scripts/shard.ts",
+    "seed": "tsx scripts/seed.ts",
     "deploy": "pnpm --filter @masterpress/theme-atlas build:css && pnpm --filter @masterpress/admin build && pnpm --filter @masterpress/worker deploy",
     "dev:admin": "pnpm --filter @masterpress/admin watch"
   },

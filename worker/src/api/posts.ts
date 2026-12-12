@@ -13,7 +13,7 @@ import { type PostSave, PostStatus } from '@masterpress/shared/schemas';
 import { slugify } from '@masterpress/shared/util';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { z } from 'zod';
+import * as z from 'zod';
 import { type BumpOpts, batchWithBump } from '../core/publish-versions';
 import { scopesForPostChange } from '../core/versions';
 import { appearanceDal } from '../db/dal/appearance';

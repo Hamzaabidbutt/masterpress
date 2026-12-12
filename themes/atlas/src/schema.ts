@@ -3,7 +3,7 @@
  * These Zod schemas are the API contract (the Worker validates admin saves with them); renderers import
  * the inferred TYPES only, so public rendering never loads Zod.
  */
-import { z } from 'zod';
+import * as z from 'zod';
 
 // ── shared ────────────────────────────────────────────────────────────────────────────────
 

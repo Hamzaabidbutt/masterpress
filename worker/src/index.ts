@@ -8,6 +8,14 @@ import { envLookup, normalizeHost, resolveHost } from './core/site';
 import { d1VersionLoader, versionStore } from './core/version-store';
 import type { Env, FanoutMessage } from './env';
 
+/**
+ * Starts ICU in global scope. The first use of any Intl API in an isolate costs ~10 ms of CPU (ICU data
+ * setup), as much as the free plan's whole per-request budget; global scope runs at Worker startup,
+ * which has its own 1 s limit. After this, date formatting on a cold render costs well under 1 ms.
+ * (tests/perf/render-cpu.bench.ts measures both.)
+ */
+new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeZone: 'UTC' }).format(0);
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);

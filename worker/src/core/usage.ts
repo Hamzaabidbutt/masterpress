@@ -10,7 +10,7 @@
  *    (free, no KV writes). Analytics are adaptive-sampled estimates, not billing figures.
  */
 
-import { shardNames } from '../db/client';
+import { shardNames } from '../db/shards';
 import type { Env } from '../env';
 
 /** Workers Free plan allowances (developers.cloudflare.com/workers/platform/pricing, Dec 2026). */

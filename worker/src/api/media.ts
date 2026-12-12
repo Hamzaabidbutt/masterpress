@@ -23,7 +23,7 @@ import {
 } from '@masterpress/shared/media';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { z } from 'zod';
+import * as z from 'zod';
 import { type BumpOpts, batchWithBump } from '../core/publish-versions';
 import { scopesForPostChange } from '../core/versions';
 import { type MediaRecord, mediaDal } from '../db/dal/media';

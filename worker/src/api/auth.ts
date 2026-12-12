@@ -16,7 +16,7 @@ import {
 import { Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { HTTPException } from 'hono/http-exception';
-import { z } from 'zod';
+import * as z from 'zod';
 import { auditStatement } from '../auth/audit';
 import { sha256Hex } from '../auth/crypto';
 import { createSession, revokeSession, SESSION_COOKIE, SESSION_TTL } from '../auth/sessions';

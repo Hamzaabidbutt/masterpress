@@ -5,7 +5,7 @@
 import { DomainCreate, InviteCreate, SiteCreate, SiteUpdate } from '@masterpress/shared/schemas';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { z } from 'zod';
+import * as z from 'zod';
 import { createInvite, inviteUrl } from '../auth/invites';
 import { revokeAllSessions } from '../auth/sessions';
 import { bootstrapStatements } from '../core/bootstrap';
@@ -13,7 +13,7 @@ import { normalizeHost, publishSiteConfig } from '../core/site';
 import { databaseSizes, FREE_LIMITS } from '../core/usage';
 import { versionStore } from '../core/version-store';
 import { bumpStatement, parseVersionsRow } from '../core/versions';
-import { shardBinding, shardNames } from '../db/client';
+import { shardBinding, shardNames } from '../db/shards';
 import { clock } from '../lib/time';
 import { type AppEnv, audit, type Ctx, readJson, requireSuperadmin } from './context';
 

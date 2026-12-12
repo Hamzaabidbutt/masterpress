@@ -19,7 +19,8 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "bench": "node --import tsx ../../tests/perf/publish-cpu.bench.ts"
+    "bench": "node --import tsx ../../tests/perf/publish-cpu.bench.ts",
+    "bench:render": "node --import tsx ../../tests/perf/render-cpu.bench.ts"
   },
   "dependencies": {
     "zod": "^4.6.7"

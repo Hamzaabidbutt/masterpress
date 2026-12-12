@@ -3,7 +3,7 @@
  * a "recheck" action that makes the next cron tick look at them again.
  */
 import { Hono } from 'hono';
-import { z } from 'zod';
+import * as z from 'zod';
 import { clock } from '../lib/time';
 import { type AppEnv, audit, contentDb, readJson, requireCap } from './context';
 

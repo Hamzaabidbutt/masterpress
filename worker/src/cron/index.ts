@@ -13,9 +13,9 @@ import { checkDueLinks, type DueLink, LINKS_PER_PROBE, MAX_EXTERNAL_PER_TICK } f
 import { batchWithBump } from '../core/publish-versions';
 import { USAGE_KEEP_DAYS, usageStatement, utcDay } from '../core/usage';
 import { scopesForPostChange } from '../core/versions';
-import { shardBinding, shardNames } from '../db/client';
 import { postsDal } from '../db/dal/posts';
 import { SYSTEM_SQL } from '../db/dal/system';
+import { shardBinding, shardNames } from '../db/shards';
 import type { Env } from '../env';
 import { enqueueRender, renderPostToStore } from '../public/invalidate';
 import { flushIndexNow, INDEXNOW_SITE_COST, MAX_SITES_PER_TICK, SQL_INDEXNOW_SITES } from '../seo/indexnow';

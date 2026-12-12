@@ -2,7 +2,7 @@
  * Content model definitions shared by the Worker (validation/enforcement) and the admin UI (forms).
  * Custom post types, taxonomies and field groups (ACF-style) are per-site rows; values live in post_meta.
  */
-import { z } from 'zod';
+import * as z from 'zod';
 
 /** Names that would collide with routes, built-ins or WordPress import semantics. */
 export const RESERVED_NAMES = new Set([

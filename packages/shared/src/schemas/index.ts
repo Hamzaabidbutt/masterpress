@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import * as z from 'zod';
 import { SCHEMA_TYPES } from '../seo/settings';
 
 export const ROLES = ['admin', 'editor', 'author', 'contributor'] as const;

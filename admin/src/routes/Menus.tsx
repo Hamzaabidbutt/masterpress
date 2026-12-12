@@ -448,14 +448,19 @@ export default function Menus() {
   const [dragging, setDragging] = useState<Pos | null>(null);
   const [notice, setNotice] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  // Which menu the form holds; until the selected one has loaded, editing and saving are off
+  // (otherwise its arrival would overwrite what was just changed).
+  const [loaded, setLoaded] = useState<number | 'new' | null>(null);
   const menus = list.data?.menus ?? [];
   const current = sel === null ? (menus[0]?.id ?? null) : sel;
+  const ready = loaded === current;
 
   useEffect(() => {
     if (current === null || current === 'new') {
       setName(current === 'new' ? 'New menu' : '');
       setLocation('');
       setTree([]);
+      setLoaded(current);
       return;
     }
     let live = true;
@@ -467,6 +472,7 @@ export default function Menus() {
         setName(r.menu.name);
         setLocation(r.menu.location ?? '');
         setTree(fromServer(r.items));
+        setLoaded(current);
       },
       (e) => setNotice({ tone: 'error', text: errorMessage(e) }),
     );
@@ -561,7 +567,7 @@ export default function Menus() {
                     Delete
                   </Button>
                 )}
-                <Button size="sm" disabled={busy || !name.trim()} onClick={() => void save()}>
+                <Button size="sm" disabled={busy || !ready || !name.trim()} onClick={() => void save()}>
                   {busy ? 'Saving…' : 'Save menu'}
                 </Button>
               </div>
@@ -572,13 +578,18 @@ export default function Menus() {
                 <label htmlFor="mf4" className="mb-1 block font-medium text-zinc-700">
                   Name
                 </label>
-                <Input id="mf4" value={name} onChange={(e) => setName(e.target.value)} />
+                <Input id="mf4" value={name} disabled={!ready} onChange={(e) => setName(e.target.value)} />
               </div>
               <div className="text-sm">
                 <label htmlFor="mf5" className="mb-1 block font-medium text-zinc-700">
                   Display location
                 </label>
-                <Select id="mf5" value={location} onChange={(e) => setLocation(e.target.value)}>
+                <Select
+                  id="mf5"
+                  value={location}
+                  disabled={!ready}
+                  onChange={(e) => setLocation(e.target.value)}
+                >
                   <option value="">None (use from a menu element or widget)</option>
                   {list.data?.locations.map((l) => (
                     <option key={l.handle} value={l.handle}>

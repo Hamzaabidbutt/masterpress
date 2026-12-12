@@ -28,7 +28,7 @@ import {
 } from '@masterpress/theme-atlas/schema';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { z } from 'zod';
+import * as z from 'zod';
 import { batchWithBump } from '../core/publish-versions';
 import { appearanceDal, type MenuItemRow, type PartRow, presetStatements } from '../db/dal/appearance';
 import { type MediaCols, publicDal } from '../db/dal/public';

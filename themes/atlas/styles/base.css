@@ -1106,9 +1106,9 @@ figcaption {
 .fc .widget {
   margin-bottom: 0;
 }
+/* Full footer colour: faded titles fell below 4.5:1 on light footer backgrounds. */
 .fc .widget-title {
   color: inherit;
-  opacity: 0.7;
 }
 .fc .w-posts li {
   border-color: color-mix(in srgb, currentColor 15%, transparent);

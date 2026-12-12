@@ -4,8 +4,9 @@
  * and an uploaded image (encoded to AVIF/WebP in the browser) → publish → reload → sign out → passkey
  * sign-in; then the Phase 3 public-site and appearance checks in ./site.ts (zero JS, axe, keyboard and
  * no-JS menus, customizer/hooks/menus/presets reaching the site, Lighthouse), the SEO flows (e2e/seo.ts) and the
- * Phase 5 tools (e2e/tools.ts: WordPress import, search, feeds, backups, links, usage). Fails on any page error
- * or CSP violation. E2E_LIGHTHOUSE=0 skips Lighthouse.
+ * Phase 5 tools (e2e/tools.ts: WordPress import, search, feeds, backups, links, usage) and the Phase 6 demo
+ * content (e2e/demo.ts: seed/*.xml imported into two new sites, Lighthouse on its pages). Fails on any page error
+ * or CSP violation. Lighthouse (mobile) must score 100 in every category. E2E_LIGHTHOUSE=0 skips it.
  *
  *   pnpm --filter @masterpress/tests e2e          (needs `pnpm build` first and a Playwright Chromium)
  */
@@ -16,6 +17,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { buildInvite } from '../../scripts/lib/invite-sql';
+import { demoChecks } from './demo';
 import { seoChecks } from './seo';
 import { siteChecks } from './site';
 import { toolsChecks } from './tools';
@@ -226,9 +228,17 @@ async function main() {
     });
     // Phase 5: WordPress import, search filters/paging, feeds, backups, broken links, usage.
     await toolsChecks({ browser, admin: page, origin: `http://blog.localhost:${PORT}`, step });
+    // Phase 6: the demo content (seed/*.xml) imported into two new sites, Lighthouse on real pages.
+    const lhBrowser2 = lhPort ? await chromium.launch({ args: [`--remote-debugging-port=${lhPort}`] }) : null;
+    try {
+      Object.assign(scores, await demoChecks({ browser, admin: page, port: PORT, step }, lhPort));
+    } finally {
+      await lhBrowser2?.close();
+    }
+    await page.locator('#site-switch').selectOption({ label: 'E2E Blog' });
     for (const [name, s] of Object.entries(scores)) {
       console.log(`    lighthouse ${name}: ${JSON.stringify(s)}`);
-      const low = Object.entries(s).filter(([k, v]) => v < (k === 'performance' ? 95 : 100));
+      const low = Object.entries(s).filter(([, v]) => v < 100);
       if (low.length) problems.push(`lighthouse ${name} below target: ${JSON.stringify(low)}`);
     }
 

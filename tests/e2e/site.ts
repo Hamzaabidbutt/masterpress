@@ -67,7 +67,7 @@ async function axe(ctx: BrowserContext, url: string, width: number) {
 }
 
 /** Lighthouse (default mobile config, simulated throttling) through Chromium's remote-debugging port. */
-async function lighthouse(port: number, url: string) {
+export async function lighthouse(port: number, url: string) {
   const { default: lh } = await import('lighthouse');
   const out = await lh(
     url,

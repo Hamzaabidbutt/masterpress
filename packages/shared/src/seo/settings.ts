@@ -3,7 +3,7 @@
  * robots.txt, llms.txt, IndexNow) and the admin UI (forms, SERP preview). Every field has a default,
  * so an empty object is a complete, sensible configuration.
  */
-import { z } from 'zod';
+import * as z from 'zod';
 
 export const SEPARATORS = ['–', '-', '|', '·', '•', '»', '/', '~'] as const;
 
