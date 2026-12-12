@@ -969,8 +969,8 @@ Still open (not blocking; config only):
    plain-HTML mode that skips WordPress shortcodes and `wpautop`; a serializer for the way back) or as the
    editor's JSON.
 4. Budget: verifying a token is one indexed D1 read; `last_used_at` is written at most hourly. Tool calls are
-   limited to 120 a minute per connection in isolate memory. The MCP code loads only on the first `/mcp`
-   request, so neither the public site nor the admin cold start pays for it.
+   limited to 120 a minute per connection in isolate memory. The MCP code is imported statically like the rest
+   of the Worker (module evaluation belongs to startup, not to the 10 ms request budget; see `docs/PERF.md`).
 5. Exit tests: `tests/worker/oauth.test.ts` (metadata, registration, CIMD guards, authorize error routing,
    consent, PKCE, code and refresh replay, confidential clients, revocation, audit),
    `tests/worker/mcp.test.ts` (both eras, header validation, version errors, audience, scopes and step-up,

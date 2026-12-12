@@ -35,6 +35,7 @@ import { type MediaCols, publicDal } from '../db/dal/public';
 import { mediaBase } from '../lib/media-url';
 import { clock } from '../lib/time';
 import { canonicalPath, normalizeQuery } from '../public/http';
+import { renderPath } from '../public/render';
 import { maxNeeds, toImg } from '../public/theme-data';
 import { type AppEnv, audit, type Ctx, contentDb, readJson, requireCap, sameDb } from './context';
 
@@ -512,7 +513,6 @@ appearanceRoutes.post('/appearance/preview', async (c) => {
     for (const m of results) media.set(m.id, m);
   }
 
-  const { renderPath } = await import('../public/render');
   const origin = primary ? `https://${primary}` : new URL(c.req.url).origin;
   const out = await renderPath(
     c.env,

@@ -96,12 +96,34 @@ publish path itself is still primed lazily.
 
 The MCP addition is mostly `marked` (81 KB, Markdown from AI apps), Zod's JSON Schema generator (49 KB, tool
 input schemas, built once per isolate) and the HTML converter shared with the importer (30 KB). These sit
-behind the lazy import of `/mcp`, so they are parsed but not evaluated on public or admin requests. The OAuth
-endpoints and consent API (about 40 KB) load with the admin app; public requests never evaluate them.
+are evaluated at startup with everything else (see below).
 
-Startup time is parse time plus global scope. Admin and public code are imported lazily, so a public
-request never evaluates WebAuthn, Zod schemas or the importer. Wrangler reports `startup_time_ms` on
-every deploy (limit 1 s).
+#### Startup time vs request CPU (the "CPU limit exceeded" bug)
+
+The free plan allows **10 ms of CPU per request**, but the global scope of the Worker runs in the startup
+phase, which has its own **1 s** limit and is not billed to a request. Module evaluation (Zod schemas,
+WebAuthn, the theme presets, the renderer, the importer) is expensive: about 130 ms in Node.
+
+An earlier version loaded the admin app, the MCP handler, the public pipeline, cron and the queue code with
+`await import()` inside the handlers, to keep public cold starts light. That moved ~100 ms of module
+evaluation into the first request of every fresh isolate, which blew the 10 ms budget (reported on the
+real account as "CPU limit reached"). Measured in Node after the first-use globals were touched:
+
+| First request in a fresh isolate  | Lazy imports | Static imports |
+| --------------------------------- | -----------: | -------------: |
+| Admin (`/api/v1/health`)          |   ~90–145 ms |          ~2 ms |
+| Public pipeline first use         |       ~26 ms |         ~0 ms¹ |
+| `/mcp` first use                  |       ~13 ms |          ~1 ms |
+| Startup (not billed to a request) |       ~90 ms |        ~130 ms |
+
+¹ Loaded with the rest at startup. Hono also compiles its route matcher on the first match (~4 ms), so
+`worker/src/index.ts` does that in global scope too.
+
+Rules: **no `import()` anywhere in `worker/src`** (`tests/scripts/static-imports.test.ts` fails the build),
+and don't do one-off expensive setup inside a handler. A cost is paid either in global scope (startup,
+latency only) or per request (CPU, limited). Startup is parse time plus global scope; Wrangler reports
+`startup_time_ms` on every deploy (limit 1 s). Node timings are a proxy for workerd's V8, so watch
+`startup_time_ms` after deploying.
 
 Keep these rules:
 

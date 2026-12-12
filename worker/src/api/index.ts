@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { ZodError } from 'zod';
+import { handleMcp } from '../mcp/handler';
 import { oauthRoutes } from '../oauth/server';
 import { aiRoutes } from './ai';
 import { appearanceRoutes } from './appearance';
@@ -28,9 +29,7 @@ adminApp.use('/api/*', dbSession, csrf, sessionLoader);
 
 // OAuth for AI apps and the MCP endpoint: bearer tokens, no cookies, outside the /api CSRF guard.
 adminApp.route('/', oauthRoutes);
-// Loaded on first use: the protocol, tools and Markdown converter stay out of the admin cold start.
-adminApp.on(['GET', 'POST', 'DELETE', 'OPTIONS'], '/mcp', async (c) => {
-  const { handleMcp } = await import('../mcp/handler');
+adminApp.on(['GET', 'POST', 'DELETE', 'OPTIONS'], '/mcp', (c) => {
   return handleMcp(c, (req) => Promise.resolve(adminApp.fetch(req, c.env, c.executionCtx)));
 });
 

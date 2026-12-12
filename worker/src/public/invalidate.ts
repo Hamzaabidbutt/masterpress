@@ -6,6 +6,7 @@
 import { type SiteConfig, SQL_SITE_BY_ID } from '../core/site';
 import type { Env } from '../env';
 import { htmlKey } from './http';
+import { renderPath } from './render';
 
 export async function dropStored(
   env: Pick<Env, 'STORE'>,
@@ -48,7 +49,6 @@ export async function renderPostToStore(env: Env, siteId: number, postId: number
     .bind(siteId, postId)
     .first<{ path: string | null }>();
   if (!row?.path) return false;
-  const { renderPath } = await import('./render');
   const origin = site.primaryHost ? `https://${site.primaryHost}` : '';
   const out = await renderPath(env, site, origin, row.path, null);
   if (out.kind !== 'page' || out.status !== 200 || !out.storable) return false;
