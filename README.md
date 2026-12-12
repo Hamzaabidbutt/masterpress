@@ -3,7 +3,7 @@
 A multi-site, WordPress-style CMS with built-in technical SEO that runs entirely on the
 **Cloudflare Workers free plan** (Workers, D1, KV, R2, Queues, static assets).
 
-> Status: **Phase 4 of 6.**
+> Status: **Phase 5 of 6.**
 >
 > - Done:
 >   - foundation (site resolution, versioned caching, tenancy-safe data layer, passkeys, network admin);
@@ -11,8 +11,10 @@ A multi-site, WordPress-style CMS with built-in technical SEO that runs entirely
 >   - public rendering with the Atlas theme: edge cache → R2 → D1, stale-while-revalidate, exact
 >     dependency invalidation, header/footer/sidebar/hook builder, customizer, menus, presets;
 >   - SEO: meta, JSON-LD, social cards, sitemaps, robots.txt/llms.txt, hreflang, IndexNow, redirects,
->     404 monitor, and an editor panel with search preview and content analysis.
-> - Next: importer, feeds, backups, usage dashboard (Phase 5).
+>     404 monitor, and an editor panel with search preview and content analysis;
+>   - tools: WordPress importer, ranked search, RSS/Atom/JSON feeds, backups, broken-link checker,
+>     free-plan usage dashboard, budgeted background jobs, optional AI helper.
+> - Next: performance audit, security review, seed data and a clean-account walkthrough (Phase 6).
 >
 > Design: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). CPU budget: [`docs/PERF.md`](docs/PERF.md).
 
@@ -98,6 +100,46 @@ Built in, with no plugin and no extra requests per page view:
   Hits and 404s are counted in memory and written about once a minute, so page views never write to
   the database.
 
+## Tools
+
+- **Import from WordPress** (Admins, _Tools › Import_): export _All content_ from WordPress
+  (_Tools › Export_) and choose the file. It is read and converted in your browser, then sent in small
+  requests, so a large blog never strains the Worker.
+  - Imported: posts, pages, custom post types that exist on the site, categories and tags (with their
+    hierarchy), menus, featured images, and SEO titles and descriptions from Yoast, Rank Math or
+    All in One SEO.
+  - Content becomes editor blocks: paragraphs (WordPress `wpautop` rules), headings, lists, quotes, code,
+    tables, images with captions, galleries, YouTube/Vimeo embeds. Shortcodes and blocks that only a
+    WordPress plugin can render are reported, not silently dropped.
+  - Media (optional) is downloaded from the old site through a guarded proxy, optimized in your browser
+    and uploaded like any other image. The old site must still be online.
+  - Old permalinks and old `/wp-content/uploads/…` image URLs 301 to the new addresses.
+  - Running the same file again resumes: nothing is imported twice. Stop works at any time.
+  - Not imported: comments, password-protected items, the trash.
+- **Search:** `/search?q=…` ranks title matches above body matches, filters by content type
+  (`&type=page`) and pages through results (`&page=2`). Search pages are `noindex` and cached at the edge.
+- **Feeds:** RSS 2.0, Atom and JSON Feed for the site (`/feed`, `/feed/atom`, `/feed/json`), every
+  category and tag (`/category/news/feed`), every author and every post-type archive. Pages link them for
+  discovery. Full text or summaries, item count, or off, in _SEO_ settings.
+- **Backups** (Admins, _Tools › Backups_): a full export of the site's content, settings, menus, SEO data
+  and redirects as one NDJSON file in your private R2 bucket. It runs in small steps (while the page is
+  open, or on the 5-minute cron) and keeps the newest 7. Media files stay in the media bucket. For
+  database-level restore points, D1 Time Travel keeps 7 days on the free plan.
+- **Broken links** (Editors and up): links in published content are checked in the background. Internal
+  links are resolved against the database with no HTTP request; external links get one `HEAD` each,
+  weekly when healthy and daily when failing.
+- **Usage** (`/admin/usage`): today's use of the free plan (requests, CPU, D1, KV, R2) with meters at
+  70% and 90%, D1 sizes, background work per day and each site's footprint. Account-wide figures need an
+  optional token: `wrangler secret put CF_API_TOKEN` (_Account Analytics: Read_) and
+  `wrangler secret put CF_ACCOUNT_ID`.
+- **Background jobs:** the 5-minute cron publishes scheduled posts, renders, sends IndexNow, checks links
+  and continues backups. Every tick is metered and stays under the free plan's per-invocation limits
+  (50 D1 queries, 50 fetches); what does not fit waits for the next tick.
+- **AI helper** (off by default): suggests an SEO title and description, or an excerpt, in the editor.
+  Enable it by uncommenting `"ai": { "binding": "AI" }` in `worker/wrangler.jsonc`. It uses Workers AI's
+  free daily allocation with a daily cap for the whole installation (`AI_DAILY_LIMIT`, default 50).
+  Only the post's title and opening text are sent, and nothing is saved until you save the post.
+
 ## Deploy to Cloudflare
 
 ```bash
@@ -116,14 +158,14 @@ and prints a one-time passkey invite. Re-running it is safe.
 
 ## Everyday commands
 
-| Command                                                                     | What it does                                                                                                                                                                                                                                                                                                                                                                                      |
-| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm invite you@example.com --superadmin`                                  | One-time passkey invite (account recovery too). `--site <handle> --role editor` for site members, `--local` for dev.                                                                                                                                                                                                                                                                              |
-| `CF_API_TOKEN=… pnpm waf --zone example.com --admin-host admin.example.com` | Installs the free-plan WAF rules (3 custom + 1 rate limit). `--print` shows the expressions to paste by hand.                                                                                                                                                                                                                                                                                     |
-| `pnpm test`                                                                 | Worker tests (in workerd with D1), shared-package tests, script tests.                                                                                                                                                                                                                                                                                                                            |
-| `pnpm e2e`                                                                  | Browser flows against a real `wrangler dev` on a throwaway database (needs Chromium). Admin: invite → passkey → site → post + image → publish. Public site: zero JS, axe a11y, keyboard/no-JS menus, appearance → live, Lighthouse 100 on both presets (`E2E_LIGHTHOUSE=0` skips Lighthouse). SEO: editor panel and analysis, live head and JSON-LD, sitemap XSD validation, redirects, settings. |
-| `pnpm bench`                                                                | Publish-path CPU benchmark (gate: p99 ≤ 5 ms at 5,000 words).                                                                                                                                                                                                                                                                                                                                     |
-| `pnpm typecheck` / `pnpm lint`                                              | TypeScript and Biome.                                                                                                                                                                                                                                                                                                                                                                             |
+| Command                                                                     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm invite you@example.com --superadmin`                                  | One-time passkey invite (account recovery too). `--site <handle> --role editor` for site members, `--local` for dev.                                                                                                                                                                                                                                                                                                                                                                           |
+| `CF_API_TOKEN=… pnpm waf --zone example.com --admin-host admin.example.com` | Installs the free-plan WAF rules (3 custom + 1 rate limit). `--print` shows the expressions to paste by hand.                                                                                                                                                                                                                                                                                                                                                                                  |
+| `pnpm test`                                                                 | Worker tests (in workerd with D1), shared-package tests, script tests.                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `pnpm e2e`                                                                  | Browser flows against a real `wrangler dev` on a throwaway database (needs Chromium). Admin: invite → passkey → site → post + image → publish. Public site: zero JS, axe a11y, keyboard/no-JS menus, appearance → live, Lighthouse 100 on both presets (`E2E_LIGHTHOUSE=0` skips Lighthouse). SEO: editor panel and analysis, live head and JSON-LD, sitemap XSD validation, redirects, settings. Tools: WordPress import of the theme unit test export, search, feeds, backups, links, usage. |
+| `pnpm bench`                                                                | Publish-path CPU benchmark (gate: p99 ≤ 5 ms at 5,000 words).                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `pnpm typecheck` / `pnpm lint`                                              | TypeScript and Biome.                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 ## Security notes
 

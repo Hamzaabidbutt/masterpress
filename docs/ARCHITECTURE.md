@@ -679,15 +679,15 @@ Notes:
 
 6.5 _(removed: there's no KV write guard any more, since versions live in D1; see §1.3)_
 
-6.6 **Search** — `/search?q=` is server-rendered (no JS), one FTS5 query, cached in the edge cache by query string with the site's `cv`. Noindexed by default.
+6.6 **Search** — `/search?q=&type=&page=` is server-rendered (no JS): one FTS5 query ranked inside FTS5 (BM25, title ×10 over body) plus one capped count, in the same batch as the page. The ranked page drives the join to `posts` (by primary key). Cached in the edge cache under one canonical key per (q, type, page) with the site's `cv`; never stored in R2. Noindexed by default (rev 6).
 
 6.7 **Comments** (off by default) — when enabled on a post, the Turnstile script is loaded **only on that page**; POST `/_mp/comment` verifies Turnstile (1 subrequest), stores as pending; approval re-renders the post.
 
 6.8 **Speculation Rules** — prefetch with `eagerness: "conservative"` by default (each prefetch is a Worker request, so we don't use `moderate`/prerender by default; configurable). View Transitions via CSS `@view-transition { navigation: auto; }`, no JS.
 
-6.9 **Importer** — WXR parsed in the browser (Web Worker, streaming), posted in batches of ~25 items/request. Remote media: the Worker fetches the original from the old site (CORS-free), the browser converts it, and then uploads it the same way as a normal upload. A 1,000-image import costs ~2,000 Worker requests; the UI shows this estimate before starting and can spread imports across days.
+6.9 **Importer** — WXR parsed in the browser (Web Worker), planned and converted to editor documents there, posted in bounded batches (terms 150, posts ≤ 20 / ≤ 192 KB of content, menus 5 per request). Remote media: the Worker fetches the original from the old site through a guarded proxy (CORS-free), the browser optimizes it and uploads it like a normal upload. A 1,000-image import costs ~2,000 Worker requests. An `import_map` makes re-runs resume instead of duplicating (rev 6).
 
-6.10 **Backups** — nightly job exports one site/table page at a time over multiple ticks to NDJSON in R2 (stays within 10 ms per tick). Docs cover D1 Time Travel (7 days on Free) and `wrangler d1 export --compatibility sqlite3_cli_only` for FTS-containing DBs.
+6.10 **Backups** — a resumable export, one bounded step at a time (keyset pages, ≤ 384 KB per step) to NDJSON part objects in R2, driven by the admin page while it is open and by the 5-minute tick otherwise (rev 6). Docs cover D1 Time Travel (7 days on Free) and `wrangler d1 export --compatibility sqlite3_cli_only` for FTS-containing DBs.
 
 6.11 **Security headers** — public: strict CSP built at render (hashes for inline critical CSS and speculation rules; `img-src` media host; Turnstile/Web Analytics origins added only when enabled), HSTS, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, `frame-ancestors`. Admin: `__Host-` session cookie (HttpOnly, Secure, SameSite=Strict) + Origin check + required `X-MP-Request` header on mutations (CSRF), `Cache-Control: no-store`.
 
@@ -857,3 +857,45 @@ Still open (not blocking; config only):
      plus Google's required properties; a redirect matrix (unit and live). Lighthouse stays 100/100/100/100.
   10. Known gap: editing a media item's alt text does not refresh pages that show it as a featured or share
       image until their next change (planned with the Phase 5 broken-links job).
+- **rev 6 (2026-12-12)** — Phase 5 (tools) implementation notes:
+  1. **Cron dispatcher:** every binding call and fetch in a tick is metered (`cron/budget.ts`); a unit of work
+     starts only if its worst-case cost still fits the tick budget (40 D1 queries, 40 fetches, 800 service
+     calls, under the platform's 50/50/1,000). Order: scheduled publishes, IndexNow, renders, link checks,
+     backup steps. What does not fit is deferred (counted as `cron.deferred`). Budget tests drive full
+     ticks over many sites and ten shards.
+  2. **Feeds:** RSS 2.0, Atom 1.0 and JSON Feed 1.1 for the site, terms, authors and post-type archives,
+     through the document pipeline (edge → R2 → render) with listing dependencies, so publishing a post
+     marks exactly the affected feeds stale. Options (on/off, items, full text) live in SEO settings.
+  3. **Backups:** resumable NDJSON in `STORE` (`backups/<site>/<started>-<id>/part-NNNNN.ndjson`), keyset pages on the same
+     indexes as the content queries, compare-and-set cursor so racing steps are harmless, newest 7 kept.
+     Derived data (FTS, link checks, queues) is rebuilt, not exported.
+  4. **Broken links:** saves keep a per-post link inventory. Internal links are resolved against D1 the way
+     the renderer resolves paths (one batch per shard, no HTTP); external links get one `HEAD` (GET when
+     refused), redirects not followed, generic user agent, metered against the tick budget. Healthy links
+     are rechecked weekly, failures daily. Editing a media item (e.g. its alt text) now re-renders the
+     pages that show it as a featured or share image (closing the rev 5 known gap).
+  5. **Usage:** background work is self-measured in `usage_daily` (one upsert per tick or queue batch, never
+     per page view; 90 days kept); D1 sizes come from query metadata. Account-wide analytics are optional
+     (GraphQL Analytics API with `CF_API_TOKEN`, cached 5 minutes in the Cache API, no KV writes).
+  6. **Importer:** see §6.9. Server endpoints under `/api/v1/site/imports` (cap `import.run`) walk at most
+     256 KB of content per request; an oversize post is stored as a draft with a warning. Each post's
+     insert, terms, SEO, structured data, FTS row, links, map row and old-permalink redirect go in one
+     batch; old upload URLs get exact redirects to the new media. No version bump until `finish`, which
+     recounts terms and bumps the render generation once. Media proxy: http(s) on 80/443 only, no
+     credentials in URLs, private and internal hosts blocked, redirects followed manually (≤ 4, each
+     re-checked), 20 MB cap while streaming.
+  7. **Search:** see §6.6. Fix: the old query let SQLite walk every post of the site and probe the FTS
+     results; a `CROSS JOIN` makes the ranked page the outer loop (also for internal-link suggestions),
+     guarded by a query-plan test.
+  8. **AI helper (off by default):** only when the `AI` binding is configured. Suggests SEO title and
+     description, or an excerpt; nothing is saved by the helper. Default model `@cf/zai-org/glm-4.7-flash`
+     (available on the Free plan; `AI_MODEL` overrides). A network-wide daily cap (`AI_DAILY_LIMIT`,
+     default 50) is counted in `usage_daily` before the model is called, so bursts cannot overrun it. The
+     post text is truncated to 6,000 characters and delimited in the prompt; output is length-limited.
+  9. Exit tests: feed validation (RSS/Atom structure and JSON Feed shape, caching and invalidation), cron
+     tick budget tests (D1 queries, fetches and service calls per tick), importer fixtures from the real
+     WordPress theme unit test and accessibility test exports (parser, conversion, end-to-end import,
+     Tiptap schema round-trip, query plans), and a browser e2e of the import, search, feeds, backups, links
+     and usage pages.
+  10. Known gaps: migrations are applied only to `DB` by the setup script, not to extra shards `DB_2…`
+      (Phase 6); imported comments are counted but not imported (comments are off by default).

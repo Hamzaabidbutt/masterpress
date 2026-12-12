@@ -3,7 +3,8 @@
  * invite → passkey registration (CDP virtual authenticator) → create site → write a post with a heading
  * and an uploaded image (encoded to AVIF/WebP in the browser) → publish → reload → sign out → passkey
  * sign-in; then the Phase 3 public-site and appearance checks in ./site.ts (zero JS, axe, keyboard and
- * no-JS menus, customizer/hooks/menus/presets reaching the site, Lighthouse) and the SEO flows (e2e/seo.ts). Fails on any page error
+ * no-JS menus, customizer/hooks/menus/presets reaching the site, Lighthouse), the SEO flows (e2e/seo.ts) and the
+ * Phase 5 tools (e2e/tools.ts: WordPress import, search, feeds, backups, links, usage). Fails on any page error
  * or CSP violation. E2E_LIGHTHOUSE=0 skips Lighthouse.
  *
  *   pnpm --filter @masterpress/tests e2e          (needs `pnpm build` first and a Playwright Chromium)
@@ -17,6 +18,7 @@ import { deflateSync } from 'node:zlib';
 import { buildInvite } from '../../scripts/lib/invite-sql';
 import { seoChecks } from './seo';
 import { siteChecks } from './site';
+import { toolsChecks } from './tools';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright') as typeof import('playwright');
@@ -222,6 +224,8 @@ async function main() {
       postId,
       step,
     });
+    // Phase 5: WordPress import, search filters/paging, feeds, backups, broken links, usage.
+    await toolsChecks({ browser, admin: page, origin: `http://blog.localhost:${PORT}`, step });
     for (const [name, s] of Object.entries(scores)) {
       console.log(`    lighthouse ${name}: ${JSON.stringify(s)}`);
       const low = Object.entries(s).filter(([k, v]) => v < (k === 'performance' ? 95 : 100));
