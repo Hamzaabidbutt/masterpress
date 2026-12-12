@@ -57,7 +57,7 @@ export async function resolveHost(
   return site;
 }
 
-const SITE_COLUMNS =
+export const SITE_COLUMNS =
   's.id AS id, s.handle AS handle, s.name AS name, s.status AS status, s.shard AS shard, s.theme AS theme, ' +
   's.locale AS locale, s.timezone AS timezone, ' +
   '(SELECT p.hostname FROM domains p WHERE p.site_id = s.id AND p.is_primary = 1) AS primaryHost';

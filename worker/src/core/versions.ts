@@ -28,8 +28,23 @@ export const SCOPE_RE = /^(_all|type:[a-z][a-z0-9_]{0,31}|tax:[a-z][a-z0-9_]{0,3
 /** Above this many term scopes a page's deps collapse to its type scope (bounds R2 metadata size). */
 export const MAX_TERM_DEPS = 8;
 
+/**
+ * Combines what an isolate knew with a newer read. Counters only move forward, so each takes the max,
+ * which keeps a lagging read replica from moving them back.
+ *
+ * Exception: listing counters come from the newer render generation as a whole; only within one
+ * generation are they merged by max. In normal operation that changes nothing: a read showing
+ * generation g+1 was taken after every write that reported generation g, so its counters are already
+ * >= ours (and the other way round). It matters after a D1 Time Travel restore, when the counters go
+ * back: `pnpm recover` jumps the generation (docs/OPERATIONS.md), and isolates then drop the listing
+ * counters from before the restore, even if a lagging replica shows them again.
+ */
 export function mergeVersions(a: SiteVersions | undefined, b: SiteVersions): SiteVersions {
   if (!a) return b;
+  if (b.gen !== a.gen) {
+    const newer = b.gen > a.gen ? b : a;
+    return { cv: Math.max(a.cv, b.cv), gen: newer.gen, cfg: Math.max(a.cfg, b.cfg), lv: { ...newer.lv } };
+  }
   const lv: Record<string, number> = { ...a.lv };
   for (const [k, v] of Object.entries(b.lv)) lv[k] = Math.max(lv[k] ?? 0, v);
   return { cv: Math.max(a.cv, b.cv), gen: Math.max(a.gen, b.gen), cfg: Math.max(a.cfg, b.cfg), lv };

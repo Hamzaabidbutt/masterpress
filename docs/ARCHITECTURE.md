@@ -147,7 +147,7 @@ KV now holds only static data (`host:<hostname>` and `site:<id>` config: theme, 
 ### 1.5 Cron (2 of the 5 allowed triggers)
 
 - `*/5 * * * *` dispatcher (288 invocations/day ≈ 0.3% of the request budget; scheduled posts go live up to 5 min late). Each tick runs **one** task by priority: scheduled publish → render_queue fallback drain → IndexNow batch → backup continuation → broken-link batch (≤ 40 URLs) → cleanup. Cursor state lives in `jobs`.
-- `17 3 * * *` nightly: start backup job, purge trash > 30 days, expire sessions/invites, prune 404 log, snapshot usage.
+- `17 3 * * *` nightly: purge trash > 30 days, expire sessions/invites, prune 404 log, snapshot usage. (Starting a backup every night was planned here and dropped in Phase 6: D1 Time Travel already gives a restore point for every minute of the last 7 days, and a full export reads every row of the site each time. Backups start from the admin.)
 
 ---
 
@@ -183,8 +183,8 @@ masterpress/
 ├─ README.md
 ├─ docs/
 │  ├─ ARCHITECTURE.md           # this file
-│  ├─ FREE-TIER.md              # budgets, math, how to upgrade
-│  └─ OPERATIONS.md             # backups, D1 Time Travel restore, recovery
+│  ├─ PERF.md                   # CPU, bundle and Lighthouse budgets, and how to measure them
+│  └─ OPERATIONS.md             # updates, monitoring, backups, D1 Time Travel restore, lost access
 │
 ├─ worker/                      # API + public rendering + cron + queue consumer
 │  ├─ wrangler.jsonc            # D1 (DB [+DB_2…]), KV CONFIG, R2 STORE + MEDIA, ASSETS, Queue, crons, AI (optional)
@@ -250,13 +250,18 @@ masterpress/
 │  │                            #   sitemaps, feeds, schema/jsonld, cron, queue, limits (subrequest/query counts)
 │  ├─ admin/
 │  ├─ e2e/                      # Playwright: editor→publish→live, importer, passkey (virtual authenticator)
-│  └─ perf/                     # Lighthouse CI budgets, CPU-time microbenchmarks for render paths
-├─ seed/                        # 2 demo sites (blog + business) with sample posts, media, menus
+│  ├─ scripts/                  # script tests: wrangler.jsonc patches, deploy walkthrough (fake wrangler), seed, bundle budget
+│  └─ perf/                     # CPU benchmarks: publish path and page render
+├─ seed/                        # 2 demo sites (blog + business) as WordPress exports, generated from content.ts
 └─ scripts/
-   ├─ setup.ts                  # `pnpm bootstrap` (pnpm reserves `setup`): create D1/KV/R2/Queue → patch wrangler.jsonc ids → migrate → seed → superadmin invite
+   ├─ setup.ts                  # `pnpm bootstrap` (pnpm reserves `setup`): create D1/KV/R2/Queue → patch wrangler.jsonc ids → migrate → deploy → superadmin invite
    ├─ invite.ts                 # create superadmin/user invite (recovery)
    ├─ shard.ts                  # pnpm shard add: create and bind DB_N (new sites only)
-   └─ build-assets.ts           # build themes CSS (hashed) + admin → worker/dist-assets
+   ├─ migrate.ts                # pnpm migrate: apply migrations to every bound database
+   ├─ recover.ts                # pnpm recover: after a D1 Time Travel restore (counters + KV)
+   ├─ seed.ts                   # pnpm seed: seed/content.ts → seed/*.xml
+   ├─ waf.ts                    # pnpm waf: free-plan WAF rules
+   └─ build-theme-css.ts        # Atlas CSS → hashed asset + manifest
 ```
 
 ---
@@ -687,7 +692,7 @@ Notes:
 
 6.9 **Importer** — WXR parsed in the browser (Web Worker), planned and converted to editor documents there, posted in bounded batches (terms 150, posts ≤ 20 / ≤ 192 KB of content, menus 5 per request). Remote media: the Worker fetches the original from the old site through a guarded proxy (CORS-free), the browser optimizes it and uploads it like a normal upload. A 1,000-image import costs ~2,000 Worker requests. An `import_map` makes re-runs resume instead of duplicating (rev 6).
 
-6.10 **Backups** — a resumable export, one bounded step at a time (keyset pages, ≤ 384 KB per step) to NDJSON part objects in R2, driven by the admin page while it is open and by the 5-minute tick otherwise (rev 6). Docs cover D1 Time Travel (7 days on Free) and `wrangler d1 export --compatibility sqlite3_cli_only` for FTS-containing DBs.
+6.10 **Backups** — a resumable export, one bounded step at a time (keyset pages, ≤ 384 KB per step) to NDJSON part objects in R2, driven by the admin page while it is open and by the 5-minute tick otherwise (rev 6). Docs cover D1 Time Travel (7 days on Free) and `wrangler d1 export --compatibility sqlite3_cli_only` for FTS-containing DBs (that dump loads into the SQLite CLI only, not back into D1).
 
 6.11 **Security headers** — public: strict CSP built at render (hashes for inline critical CSS and speculation rules; `img-src` media host; Turnstile/Web Analytics origins added only when enabled), HSTS, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, `frame-ancestors`. Admin: `__Host-` session cookie (HttpOnly, Secure, SameSite=Strict) + Origin check + required `X-MP-Request` header on mutations (CSRF), `Cache-Control: no-store`.
 
@@ -911,3 +916,32 @@ Still open (not blocking; config only):
    now updates every database and bumps the generation of each affected site). A test runs a whole site on
    `DB_2`: import, public pages, admin API, monitor flush, cron publish and link check, backup, rename,
    and isolation from `DB`.
+2. Security review. Passkey ceremonies, sessions, tenancy, rendering and uploads held up; fixed on the way:
+   admin and API responses now carry an inert CSP (`default-src 'none'; frame-ancestors 'none'; sandbox`),
+   a permissions policy and HSTS in production, and so do feeds, sitemaps and text files; the unknown-host
+   404 gets the same headers; the link checker and import proxy refuse non-HTTP schemes, single-label and
+   trailing-dot hosts, CGNAT, benchmark and multicast ranges; the proxy never passes SVG through as an
+   image; sign-out is audited. `tests/worker/headers.test.ts` checks every kind of response in both modes.
+3. Performance. A page render on a cache miss is under 0.6 ms p99 for every page type. The first `Intl`
+   call in a process costs about 10 ms, the whole request budget, so the Worker makes one in global scope,
+   which runs at start-up under its own limit. The Worker bundle went from 2.5 MB to 1.7 MB: the namespace
+   import of Zod lets the bundler drop its locales, and production code no longer imports Drizzle (now only
+   behind the Phase 1 DAL used by tests). The admin entry is 80 KB gzip with everything else lazy, and a
+   test holds both budgets. Details and commands: `docs/PERF.md`.
+4. Demo content and Lighthouse. Two original sites as WordPress exports (`seed/`), imported by a Worker test
+   and through the admin in the e2e. Lighthouse now gates on 100 in every category on 15 pages, which found
+   a footer contrast bug (fixed), and a race in Menus where changing a location before the menu loaded could
+   save over the wrong menu (fields now wait for the load).
+5. Deploy walkthrough. `tests/scripts/deploy.test.ts` runs `pnpm bootstrap` against a fake wrangler that
+   behaves like an empty account, then like the same account on a re-run: resources, order (migrations →
+   deploy → secret → invite), ids in `wrangler.jsonc`, the secret only ever on stdin, the invite's hash in
+   the database matching the printed link, a locally added shard, and refusing early when not logged in.
+   It also covers `pnpm migrate` and `pnpm recover`. The real-account run is still the last check.
+6. Recovery after a D1 Time Travel restore. A restore moves version counters back while edge, R2, KV and
+   isolates keep newer state, so pages made after the restore point looked fresh indefinitely. Two
+   changes: `pnpm recover` moves each site's counters to a clock-derived value (above anything issued
+   before, since the free plan allows far less than one write per millisecond) and rewrites the `host:`
+   and `site:` keys in KV from the restored database; and `mergeVersions` now takes listing counters from
+   the newer render generation instead of the per-scope max, which is equivalent in normal operation but
+   lets isolates drop counters from before the restore. `tests/worker/recover.test.ts` reproduces the
+   problem on real bindings and fails if either change is removed.

@@ -3,20 +3,21 @@
 A multi-site, WordPress-style CMS with built-in technical SEO that runs entirely on the
 **Cloudflare Workers free plan** (Workers, D1, KV, R2, Queues, static assets).
 
-> Status: **Phase 5 of 6.**
+> Status: **all six build phases done.**
 >
-> - Done:
->   - foundation (site resolution, versioned caching, tenancy-safe data layer, passkeys, network admin);
->   - content (admin SPA, block editor, media, content types);
->   - public rendering with the Atlas theme: edge cache → R2 → D1, stale-while-revalidate, exact
->     dependency invalidation, header/footer/sidebar/hook builder, customizer, menus, presets;
->   - SEO: meta, JSON-LD, social cards, sitemaps, robots.txt/llms.txt, hreflang, IndexNow, redirects,
->     404 monitor, and an editor panel with search preview and content analysis;
->   - tools: WordPress importer, ranked search, RSS/Atom/JSON feeds, backups, broken-link checker,
->     free-plan usage dashboard, budgeted background jobs, optional AI helper.
-> - Next: performance audit, security review, seed data and a clean-account walkthrough (Phase 6).
+> - foundation: site resolution, versioned caching, tenancy-safe data layer, passkeys, network admin;
+> - content: admin SPA, block editor, media, content types;
+> - public rendering with the Atlas theme: edge cache → R2 → D1, stale-while-revalidate, exact
+>   dependency invalidation, header/footer/sidebar/hook builder, customizer, menus, presets;
+> - SEO: meta, JSON-LD, social cards, sitemaps, robots.txt/llms.txt, hreflang, IndexNow, redirects,
+>   404 monitor, and an editor panel with search preview and content analysis;
+> - tools: WordPress importer, ranked search, RSS/Atom/JSON feeds, backups, broken-link checker,
+>   free-plan usage dashboard, budgeted background jobs, optional AI helper;
+> - hardening: security review, a headers/CSP test for every kind of response, CPU and bundle budgets,
+>   Lighthouse 100 on mobile, demo content, recovery after a database restore.
 >
-> Design: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). CPU budget: [`docs/PERF.md`](docs/PERF.md).
+> Docs: [`ARCHITECTURE.md`](docs/ARCHITECTURE.md) (design), [`PERF.md`](docs/PERF.md) (budgets and how to
+> measure them), [`OPERATIONS.md`](docs/OPERATIONS.md) (updates, monitoring, backups, restore, lost access).
 
 ## Requirements
 
@@ -40,6 +41,19 @@ Open the printed `http://localhost:8787/admin/invite#…` link to register your 
 resolved by hostname; `*.localhost` names (e.g. `demo.localhost:8787`) work without DNS. Give a site
 the domain `demo.localhost` under **Sites & invites** and its public pages are served at
 `http://demo.localhost:8787/`. Media is served through the Worker in local development.
+
+### Demo content
+
+`seed/` holds two original demo sites as WordPress export files: a blog (_Balcony Harvest_: 12 posts,
+3 pages, categories, tags, a menu) and a small business site (_Alder & Pine Joinery_). To try them:
+
+1. **Network › Create a site**, with a domain such as `garden.localhost`.
+2. **Tools › Import**, choose `seed/blog.xml` (or `seed/business.xml`) and run it.
+3. **Menus**: assign the imported _Main_ menu to the _Primary_ location.
+4. For the business site, **Appearance › Presets › Business**.
+
+The same files work on a deployed site. They are generated from `seed/content.ts`: edit that, then run
+`pnpm seed` (`pnpm test` fails if the XML is out of date).
 
 ## Theme and appearance
 
@@ -156,6 +170,15 @@ and prints a one-time passkey invite. Re-running it is safe.
 
 `ADMIN_HOST` is the passkey relying-party ID: choose it once. Changing it later invalidates every passkey.
 
+Then finish the steps it prints:
+
+1. Open the invite link and register your passkey.
+2. Attach the media host: R2 › `masterpress-media` › Settings › Custom Domains.
+3. Optional: install the WAF rules (`pnpm waf`, below).
+4. **Network › Create a site** with its domain, and point that domain's DNS at Cloudflare.
+
+Updates, monitoring, backups and restoring are in [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
+
 ### More databases
 
 A free D1 database holds 500 MB (see **D1 storage** on the Usage page). When the first one fills up, add
@@ -176,14 +199,17 @@ pnpm deploy
 
 ## Everyday commands
 
-| Command                                                                     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm invite you@example.com --superadmin`                                  | One-time passkey invite (account recovery too). `--site <handle> --role editor` for site members, `--local` for dev.                                                                                                                                                                                                                                                                                                                                                                           |
-| `CF_API_TOKEN=… pnpm waf --zone example.com --admin-host admin.example.com` | Installs the free-plan WAF rules (3 custom + 1 rate limit). `--print` shows the expressions to paste by hand.                                                                                                                                                                                                                                                                                                                                                                                  |
-| `pnpm test`                                                                 | Worker tests (in workerd with D1), shared-package tests, script tests.                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `pnpm e2e`                                                                  | Browser flows against a real `wrangler dev` on a throwaway database (needs Chromium). Admin: invite → passkey → site → post + image → publish. Public site: zero JS, axe a11y, keyboard/no-JS menus, appearance → live, Lighthouse 100 on both presets (`E2E_LIGHTHOUSE=0` skips Lighthouse). SEO: editor panel and analysis, live head and JSON-LD, sitemap XSD validation, redirects, settings. Tools: WordPress import of the theme unit test export, search, feeds, backups, links, usage. |
-| `pnpm bench`                                                                | Publish-path CPU benchmark (gate: p99 ≤ 5 ms at 5,000 words).                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `pnpm typecheck` / `pnpm lint`                                              | TypeScript and Biome.                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Command                                                                     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm invite you@example.com --superadmin`                                  | One-time passkey invite (account recovery too). `--site <handle> --role editor` for site members, `--local` for dev.                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `CF_API_TOKEN=… pnpm waf --zone example.com --admin-host admin.example.com` | Installs the free-plan WAF rules (3 custom + 1 rate limit). `--print` shows the expressions to paste by hand.                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `pnpm test`                                                                 | Worker tests (in workerd with D1), shared-package tests, script tests.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `pnpm e2e`                                                                  | Browser flows against a real `wrangler dev` on a throwaway database (needs Chromium). Admin: invite → passkey → site → post + image → publish. Public site: zero JS, axe a11y, keyboard/no-JS menus, appearance → live, Lighthouse 100 on both presets (`E2E_LIGHTHOUSE=0` skips Lighthouse). SEO: editor panel and analysis, live head and JSON-LD, sitemap XSD validation, redirects, settings. Tools: WordPress import of the theme unit test export, search, feeds, backups, links, usage. Demo: both `seed/` sites imported through the admin and scored by Lighthouse. |
+| `pnpm bench`                                                                | CPU benchmarks: publish (gate: p99 ≤ 5 ms at 5,000 words) and page render (gate: p99 ≤ 5 ms for every page type). See `docs/PERF.md`.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `pnpm migrate`                                                              | Applies new migrations to every bound database (`--local` for dev). Run before `pnpm deploy` when updating.                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `pnpm recover`                                                              | After a D1 Time Travel restore: rebuilds pages from the restored data and rewrites the hostname keys in KV (`docs/OPERATIONS.md`).                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `pnpm seed`                                                                 | Regenerates the demo WordPress exports in `seed/` from `seed/content.ts`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `pnpm typecheck` / `pnpm lint`                                              | TypeScript and Biome.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 ## Security notes
 
@@ -191,3 +217,9 @@ pnpm deploy
 - Secrets live in `wrangler secret` (production) and the git-ignored `worker/.dev.vars` (local), never in code.
 - Admin mutations require the admin Origin, an `X-MP-Request` header and same-origin fetch metadata.
 - Every admin action is written to the audit log.
+- Public pages carry a hash-only Content-Security-Policy (no inline script is allowed unless its hash is listed);
+  every other response (API, feeds, sitemaps, files) gets `default-src 'none'; sandbox`. `nosniff`, a
+  referrer policy and a permissions policy are set on every response, and HSTS in production;
+  `tests/worker/headers.test.ts` checks each kind of response.
+- Uploads are checked by their content, not their name; SVG is refused. The importer's media proxy refuses
+  private, loopback and link-local addresses.

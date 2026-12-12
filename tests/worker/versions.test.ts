@@ -45,9 +45,22 @@ describe('freshness is monotonic (>=, fix #1)', () => {
   it('merge takes the max of each counter', () => {
     const m = mergeVersions(
       v(5, { gen: 3, lv: { _all: 4, 'term:1': 2 } }),
-      v(4, { gen: 4, lv: { _all: 2, 'type:post': 1 } }),
+      v(4, { gen: 3, lv: { _all: 2, 'type:post': 1 } }),
     );
-    expect(m).toEqual({ cv: 5, gen: 4, cfg: 1, lv: { _all: 4, 'term:1': 2, 'type:post': 1 } });
+    expect(m).toEqual({ cv: 5, gen: 3, cfg: 1, lv: { _all: 4, 'term:1': 2, 'type:post': 1 } });
+  });
+
+  it('a newer generation brings its own listing counters (recovery after a D1 restore)', () => {
+    // Before the restore the isolate saw _all = 40; the restored database says 12, and `pnpm recover`
+    // moved the generation past anything issued before.
+    const m = mergeVersions(
+      v(90, { gen: 7, lv: { _all: 40, 'term:1': 9 } }),
+      v(1_800_000_000_000, { gen: 1_800_000_000_000, lv: { _all: 12 } }),
+    );
+    expect(m.lv).toEqual({ _all: 12 });
+    expect(m.gen).toBe(1_800_000_000_000);
+    // An older generation (a lagging replica) still never moves anything back.
+    expect(mergeVersions(m, v(80, { gen: 7, lv: { _all: 40 } })).lv).toEqual({ _all: 12 });
   });
 });
 

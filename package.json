@@ -21,7 +21,9 @@
     "shard": "tsx scripts/shard.ts",
     "seed": "tsx scripts/seed.ts",
     "deploy": "pnpm --filter @masterpress/theme-atlas build:css && pnpm --filter @masterpress/admin build && pnpm --filter @masterpress/worker deploy",
-    "dev:admin": "pnpm --filter @masterpress/admin watch"
+    "dev:admin": "pnpm --filter @masterpress/admin watch",
+    "recover": "tsx scripts/recover.ts",
+    "migrate": "tsx scripts/migrate.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",
