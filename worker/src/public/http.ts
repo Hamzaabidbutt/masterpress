@@ -44,6 +44,9 @@ export function cspFor(env: Pick<Env, 'ENVIRONMENT'>, styleHash: string, specHas
   return d.join('; ');
 }
 
+/** Policy for responses that are not pages (feeds, sitemaps, text files): opened directly, they are inert. */
+export const INERT_CSP = "default-src 'none'; frame-ancestors 'none'; sandbox";
+
 export function securityHeaders(h: Headers, env: Pick<Env, 'ENVIRONMENT'>): void {
   h.set('x-content-type-options', 'nosniff');
   h.set('referrer-policy', 'strict-origin-when-cross-origin');

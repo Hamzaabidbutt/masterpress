@@ -18,6 +18,7 @@ import { cleanReferrer, hitMonitor } from '../seo/monitor';
 import {
   canonicalPath,
   htmlKey,
+  INERT_CSP,
   parseSearch,
   type SearchQuery,
   searchQueryString,
@@ -227,7 +228,8 @@ function pageResponse(
     'x-mp-cv': String(cv),
   });
   if (etag) h.set('etag', etag);
-  if (csp) h.set('content-security-policy', csp);
+  // Feeds, sitemaps and text files have no page policy: opened directly they get an inert one.
+  h.set('content-security-policy', csp || INERT_CSP);
   securityHeaders(h, env);
   return new Response(html, { status, headers: h });
 }

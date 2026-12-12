@@ -83,10 +83,22 @@ describe('helpers', () => {
       'http://192.168.0.1/',
       'http://[::1]/',
       'http://172.20.0.1/',
+      'http://localhost./',
+      'http://2130706433/', // 127.0.0.1 as one number
+      'http://0x7f.1/',
+      'http://100.64.1.1/',
+      'http://169.254.169.254/latest/meta-data/',
+      'http://metadata.google.internal/',
+      'http://intranet/',
+      'http://255.255.255.255/',
+      'ftp://example.com/',
+      'file:///etc/passwd',
     ])
       expect(blockedHost(h), h).toBe(true);
     expect(blockedHost('https://example.com/')).toBe(false);
     expect(blockedHost('http://172.32.0.1/')).toBe(false);
+    expect(blockedHost('http://100.128.0.1/')).toBe(false);
+    expect(blockedHost('https://example.com./')).toBe(false);
   });
 });
 

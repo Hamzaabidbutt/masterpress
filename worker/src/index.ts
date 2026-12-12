@@ -29,7 +29,12 @@ export default {
     }
 
     const site = await resolveHost(envLookup(env), url.host);
-    if (!site) return new Response('Unknown site', { status: 404, headers: { 'cache-control': 'no-store' } });
+    if (!site) {
+      const { securityHeaders } = await import('./public/http');
+      const h = new Headers({ 'cache-control': 'no-store', 'content-type': 'text/plain; charset=utf-8' });
+      securityHeaders(h, env);
+      return new Response('Unknown site', { status: 404, headers: h });
+    }
 
     if (site.primaryHost && host !== site.primaryHost) {
       url.host = site.primaryHost;

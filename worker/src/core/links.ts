@@ -134,11 +134,14 @@ export async function resolveInternal(db: D1Database, links: DueLink[]): Promise
 export function blockedHost(url: string): boolean {
   let host: string;
   try {
-    host = new URL(url).hostname.toLowerCase();
+    const u = new URL(url);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return true;
+    host = u.hostname.toLowerCase().replace(/\.+$/, '');
   } catch {
     return true;
   }
   return (
+    !host.includes('.') || // also catches an empty host
     host === 'localhost' ||
     host.endsWith('.localhost') ||
     host.endsWith('.internal') ||
@@ -146,7 +149,10 @@ export function blockedHost(url: string): boolean {
     /^(0|10|127)\.\d+\.\d+\.\d+$/.test(host) ||
     /^169\.254\.\d+\.\d+$/.test(host) ||
     /^192\.168\.\d+\.\d+$/.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(host)
+    /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(host) ||
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/.test(host) || // carrier-grade NAT
+    /^198\.1[89]\.\d+\.\d+$/.test(host) || // benchmarking
+    /^(22[4-9]|2[3-5]\d)\.\d+\.\d+\.\d+$/.test(host) // multicast, reserved, broadcast
   );
 }
 

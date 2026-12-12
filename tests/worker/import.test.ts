@@ -394,6 +394,10 @@ describe('limits and permissions', () => {
       'http://localhost:8080/x',
       'https://user:pw@example.com/a.jpg',
       'http://example.com:2375/x',
+      'http://169.254.169.254/latest/meta-data/',
+      'http://localhost./x',
+      'http://2130706433/a.jpg',
+      'http://intranet/a.jpg',
     ]) {
       const r = await root.req('GET', `/api/v1/site/imports/fetch?url=${encodeURIComponent(url)}`);
       expect(r.status, url).toBe(400);

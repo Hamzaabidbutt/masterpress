@@ -196,6 +196,12 @@ describe('login', () => {
     const thief = newClient();
     thief.cookies.set('__Host-mp_sess', stolen);
     expect((await thief.json('GET', '/api/v1/auth/me')).status).toBe(401);
+    const logged = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM audit_log WHERE action = 'auth.logout' AND user_id = (SELECT user_id FROM passkeys WHERE id = ?)",
+    )
+      .bind(admin.auth.id)
+      .first<{ n: number }>();
+    expect(logged!.n).toBeGreaterThan(0);
   });
 
   it('expired and idle sessions are rejected', async () => {

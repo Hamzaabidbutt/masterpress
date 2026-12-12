@@ -21,7 +21,7 @@ import {
   parseFeedPath,
   renderFeed,
 } from '../public/feeds';
-import { strongEtag } from '../public/http';
+import { INERT_CSP, strongEtag } from '../public/http';
 import { contentHandles, type RenderResult, type RenderSite } from '../public/render';
 import { loadSiteTheme, type SiteTheme } from '../public/theme-data';
 import { absolute } from './head';
@@ -36,7 +36,7 @@ import {
   urlsetXml,
 } from './sitemap';
 
-const DOC_CSP = "default-src 'none'; frame-ancestors 'none'";
+const DOC_CSP = INERT_CSP;
 const LLMS_PER_TYPE = 50;
 
 export function isDocumentPath(path: string): boolean {

@@ -244,9 +244,11 @@ importRoutes.get('/imports/fetch', requireCap('media.upload'), async (c) => {
       throw bad('File is larger than 20 MB', 413);
     }
     const type = (res.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
-    const safeType = /^(?:image|video|audio)\/[\w.+-]+$|^application\/pdf$/.test(type)
-      ? type
-      : 'application/octet-stream';
+    // SVG can carry script: it goes through as bytes, and the upload's own sniffing decides.
+    const safeType =
+      /^(?:image|video|audio)\/[\w.+-]+$|^application\/pdf$/.test(type) && !type.includes('svg')
+        ? type
+        : 'application/octet-stream';
     // Content-Length can be absent or wrong: the cap holds while streaming too.
     let seen = 0;
     const cap = new TransformStream<Uint8Array, Uint8Array>({

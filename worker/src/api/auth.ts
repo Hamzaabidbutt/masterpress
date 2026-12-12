@@ -199,7 +199,10 @@ authRoutes.post('/login/verify', async (c) => {
 
 authRoutes.post('/logout', async (c) => {
   const u = c.get('user');
-  if (u) await revokeSession(c.get('cdb'), u.sessionId);
+  if (u) {
+    await revokeSession(c.get('cdb'), u.sessionId);
+    await audit(c, { action: 'auth.logout' });
+  }
   deleteCookie(c, SESSION_COOKIE, cookieOpts);
   return c.json({ ok: true });
 });

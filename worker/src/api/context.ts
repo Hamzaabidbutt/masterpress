@@ -55,6 +55,13 @@ export const adminHeaders: MiddlewareHandler<AppEnv> = async (c, next) => {
   c.header('referrer-policy', 'same-origin');
   c.header('x-frame-options', 'DENY');
   c.header('cross-origin-opener-policy', 'same-origin');
+  c.header('permissions-policy', 'camera=(), microphone=(), geolocation=(), interest-cohort=()');
+  if (c.env.ENVIRONMENT === 'production')
+    c.header('strict-transport-security', 'max-age=31536000; includeSubDomains');
+  // API answers (JSON, downloads, the import proxy) are never documents: if one is ever opened as a page
+  // it gets no scripts, no subresources and an opaque origin. The SPA shell sets its own policy.
+  if (!c.res.headers.has('content-security-policy'))
+    c.header('content-security-policy', "default-src 'none'; frame-ancestors 'none'; sandbox");
 };
 
 /** Origins the admin accepts. Production: https://ADMIN_HOST only. */
