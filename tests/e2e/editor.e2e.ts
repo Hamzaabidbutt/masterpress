@@ -5,7 +5,8 @@
  * sign-in; then the Phase 3 public-site and appearance checks in ./site.ts (zero JS, axe, keyboard and
  * no-JS menus, customizer/hooks/menus/presets reaching the site, Lighthouse), the SEO flows (e2e/seo.ts) and the
  * Phase 5 tools (e2e/tools.ts: WordPress import, search, feeds, backups, links, usage) and the Phase 6 demo
- * content (e2e/demo.ts: seed/*.xml imported into two new sites, Lighthouse on its pages). Fails on any page error
+ * content (e2e/demo.ts: seed/*.xml imported into two new sites, Lighthouse on its pages), then an AI app connecting
+ * over MCP (e2e/mcp.ts: OAuth consent with a passkey, tools, disconnect). Fails on any page error
  * or CSP violation. Lighthouse (mobile) must score 100 in every category. E2E_LIGHTHOUSE=0 skips it.
  *
  *   pnpm --filter @masterpress/tests e2e          (needs `pnpm build` first and a Playwright Chromium)
@@ -18,6 +19,7 @@ import path from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { buildInvite } from '../../scripts/lib/invite-sql';
 import { demoChecks } from './demo';
+import { mcpChecks } from './mcp';
 import { seoChecks } from './seo';
 import { siteChecks } from './site';
 import { toolsChecks } from './tools';
@@ -246,6 +248,11 @@ async function main() {
     await page.getByRole('button', { name: 'Sign out' }).click();
     await page.getByRole('button', { name: 'Sign in with a passkey' }).click();
     await page.getByRole('link', { name: 'Hello from Playwright' }).waitFor();
+
+    // MCP: an AI app connects while signed out (passkey sign-in on the consent page), writes, is disconnected.
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await page.getByRole('button', { name: 'Sign in with a passkey' }).waitFor();
+    await mcpChecks({ admin: page, origin: BASE, step });
 
     if (problems.length) throw new Error(`Browser problems:\n${problems.join('\n')}`);
     console.log('e2e: editor and site flows passed');

@@ -7,6 +7,7 @@
  *  - NIGHTLY_CRON: purge old trash, 404 log, expired sessions/invites/throttle rows.
  * Cross-site reads use SYSTEM_SQL (the cron-only indexes); every write is re-scoped to one site.
  */
+
 import { auditStatement } from '../auth/audit';
 import { type BackupRow, STEP_COST, stepBackup } from '../core/backup';
 import { checkDueLinks, type DueLink, LINKS_PER_PROBE, MAX_EXTERNAL_PER_TICK } from '../core/links';
@@ -17,6 +18,8 @@ import { postsDal } from '../db/dal/posts';
 import { SYSTEM_SQL } from '../db/dal/system';
 import { shardBinding, shardNames } from '../db/shards';
 import type { Env } from '../env';
+import { OAUTH_CLIENT_SQL } from '../oauth/clients';
+import { oauthPruneStatements } from '../oauth/tokens';
 import { enqueueRender, renderPostToStore } from '../public/invalidate';
 import { flushIndexNow, INDEXNOW_SITE_COST, MAX_SITES_PER_TICK, SQL_INDEXNOW_SITES } from '../seo/indexnow';
 import { BudgetExceeded, type Fetcher, Meter, meterEnv, meterFetch, RENDER_COST, type Usage } from './budget';
@@ -359,7 +362,7 @@ export async function nightly(env: Env, now: number, opts: { meter?: Meter } = {
       }
     }
   }
-  const [sessions, invites, throttle] = await m.DB.batch([
+  const [sessions, invites, throttle, , , , , oauthClients] = await m.DB.batch([
     m.DB.prepare('DELETE FROM sessions WHERE expires_at < ?1 OR last_seen_at < ?2').bind(
       now,
       now - SESSION_IDLE_SEC,
@@ -370,6 +373,9 @@ export async function nightly(env: Env, now: number, opts: { meter?: Meter } = {
       "DELETE FROM auth_throttle WHERE window_start < ?1 OR (key >= 'chal:' AND key < 'chal;' AND window_start < ?2)",
     ).bind(now - 86400, now - 600),
     m.DB.prepare('DELETE FROM usage_daily WHERE day < ?').bind(utcDay(now - USAGE_KEEP_DAYS * 86400)),
+    // OAuth (AI apps): expired codes and tokens, old revoked grants, registrations nobody approved.
+    ...oauthPruneStatements(m.DB, now),
+    m.DB.prepare(OAUTH_CLIENT_SQL.pruneUnused).bind(now - 7 * 86400, now - 7 * 86400),
     usageStatement(m.DB, now, { 'nightly.runs': 1 }),
   ]);
   return {
@@ -378,6 +384,7 @@ export async function nightly(env: Env, now: number, opts: { meter?: Meter } = {
     sessions: sessions?.meta.changes ?? 0,
     invites: invites?.meta.changes ?? 0,
     throttle: throttle?.meta.changes ?? 0,
+    oauthClients: oauthClients?.meta.changes ?? 0,
     usage: meter.used,
   };
 }

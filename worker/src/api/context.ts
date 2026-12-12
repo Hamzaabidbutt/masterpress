@@ -12,6 +12,7 @@ import { ipHash } from '../auth/crypto';
 import { loadSession, SESSION_COOKIE, type SessionUser } from '../auth/sessions';
 import { normalizeHost } from '../core/site';
 import type { Env } from '../env';
+import type { Principal } from '../oauth/tokens';
 
 export interface SiteCtx {
   id: number;
@@ -32,6 +33,25 @@ export type AppEnv = {
   };
 };
 export type Ctx = Context<AppEnv>;
+
+/**
+ * Requests the MCP server makes to this API on behalf of an OAuth grant. Keyed by the Request object
+ * itself, which only server code can create, so nothing from the network can claim a principal.
+ */
+const principals = new WeakMap<Request, Principal>();
+
+/** Paths an AI app may reach through MCP tools: site content, and who the user is. */
+const PRINCIPAL_PATHS = /^\/api\/v1\/(site\/|auth\/me$)/;
+
+export function internalRequest(url: string, init: RequestInit, principal: Principal): Request {
+  const req = new Request(url, init);
+  principals.set(req, principal);
+  return req;
+}
+
+export function principalOf(c: Context<AppEnv>): Principal | undefined {
+  return principals.get(c.req.raw);
+}
 
 const BOOKMARK_RE = /^[\w.:-]{1,200}$/;
 
@@ -86,6 +106,15 @@ export function rpId(env: Env): string {
  */
 export const csrf: MiddlewareHandler<AppEnv> = async (c, next) => {
   const m = c.req.method;
+  const p = principals.get(c.req.raw);
+  if (p) {
+    // No browser and no cookie: CSRF can't apply. The grant's scope decides instead.
+    if (!PRINCIPAL_PATHS.test(new URL(c.req.url).pathname))
+      throw new HTTPException(403, { message: 'Not available to connected apps' });
+    if (m !== 'GET' && m !== 'HEAD' && !p.scopes.includes('content:write'))
+      throw new HTTPException(403, { message: 'This connection is read-only' });
+    return next();
+  }
   if (m !== 'GET' && m !== 'HEAD' && m !== 'OPTIONS') {
     const origin = c.req.header('origin');
     const sfs = c.req.header('sec-fetch-site');
@@ -102,6 +131,17 @@ export const csrf: MiddlewareHandler<AppEnv> = async (c, next) => {
 };
 
 export const sessionLoader: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const p = principals.get(c.req.raw);
+  if (p) {
+    c.set('user', {
+      sessionId: `oauth:${p.grantId}`,
+      userId: p.userId,
+      email: p.email,
+      displayName: p.displayName,
+      isSuperadmin: p.isSuperadmin,
+    });
+    return next();
+  }
   const user = await loadSession(c.get('cdb'), getCookie(c, SESSION_COOKIE), (p) =>
     c.executionCtx.waitUntil(p),
   );

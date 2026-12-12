@@ -3,6 +3,7 @@ import { Redirect, Route, Router, Switch } from 'wouter';
 import { Layout } from './components/Layout';
 import { Empty, Spinner } from './components/ui';
 import { useSession } from './lib/session';
+import { Connect } from './routes/Connect';
 import { Invite } from './routes/Invite';
 import { Login } from './routes/Login';
 
@@ -32,6 +33,8 @@ export function App() {
     <Router base="/admin">
       <Switch>
         <Route path="/invite" component={Invite} />
+        {/* Outside the sign-in redirect: it keeps the app's request (the query string) through sign-in. */}
+        <Route path="/connect" component={Connect} />
         <Route path="/login">{me ? <Redirect to="/" /> : <Login />}</Route>
         <Route>
           {loading ? (

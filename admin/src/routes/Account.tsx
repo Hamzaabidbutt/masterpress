@@ -4,6 +4,77 @@ import { del, errorMessage, get } from '../lib/api';
 import { addPasskey } from '../lib/passkeys';
 import { useLoad, useSession } from '../lib/session';
 
+interface Grant {
+  id: number;
+  name: string;
+  uri: string | null;
+  verifiedHost: string | null;
+  access: 'read' | 'write';
+  createdAt: number;
+  lastUsedAt: number | null;
+}
+
+/** Apps connected over MCP (docs/MCP.md), and the address to give a new one. */
+function ConnectedApps() {
+  const list = useLoad(() => get<{ grants: Grant[] }>('/oauth/grants'), []);
+  const [error, setError] = useState('');
+  const url = `${window.location.origin}/mcp`;
+  return (
+    <Card title="Connected AI apps">
+      <p className="mb-3 text-sm text-zinc-600">
+        AI apps such as Claude, ChatGPT or Cursor can read and edit your sites over MCP. Add this server
+        address in the app; it will open a page here for you to approve.
+      </p>
+      <div className="mb-4 flex items-center gap-2">
+        <Input readOnly value={url} aria-label="MCP server address" className="font-mono" />
+        <Button variant="secondary" onClick={() => navigator.clipboard?.writeText(url)}>
+          Copy
+        </Button>
+      </div>
+      {error && (
+        <div className="mb-3">
+          <Alert>{error}</Alert>
+        </div>
+      )}
+      {list.loading ? (
+        <Spinner />
+      ) : !list.data?.grants.length ? (
+        <p className="text-sm text-zinc-500">No apps connected.</p>
+      ) : (
+        <ul className="divide-y divide-zinc-100 text-sm">
+          {list.data.grants.map((g) => (
+            <li key={g.id} className="flex items-center justify-between gap-3 py-2">
+              <span className="min-w-0">
+                <span className="font-medium break-words">{g.name}</span>
+                <span className="ml-2 text-zinc-500">
+                  {g.access === 'write' ? 'read and write' : 'read only'}
+                  {g.verifiedHost ? ` · ${g.verifiedHost}` : ' · unverified'} · connected{' '}
+                  {fmtDate(g.createdAt)} · last used {fmtDate(g.lastUsedAt)}
+                </span>
+              </span>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={async () => {
+                  if (!confirm(`Disconnect ${g.name}? It loses access at once.`)) return;
+                  try {
+                    await del(`/oauth/grants/${g.id}`);
+                    list.reload();
+                  } catch (e) {
+                    setError(errorMessage(e));
+                  }
+                }}
+              >
+                Disconnect
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
 interface Passkey {
   id: string;
   nickname: string | null;
@@ -89,6 +160,7 @@ export default function Account() {
             </Button>
           </div>
         </Card>
+        <ConnectedApps />
       </div>
     </>
   );

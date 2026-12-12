@@ -503,6 +503,11 @@ export interface ConvertOptions {
   postAttachments?: number[];
   /** Rewrites link targets (the old site's URLs → root-relative paths). Return null to drop the link. */
   link?: (href: string) => string | null;
+  /**
+   * 'wordpress' (default): post_content as WordPress stores it (shortcodes, wpautop line breaks).
+   * 'html': plain HTML, taken as written (Markdown rendered to HTML, content sent by an AI app).
+   */
+  source?: 'wordpress' | 'html';
 }
 
 export interface ConvertResult {
@@ -1101,10 +1106,11 @@ function dynamicBlocks(html: string, warn: (k: string) => void) {
 export function htmlToDoc(html: string, opts: ConvertOptions = {}): ConvertResult {
   const conv = new Converter(opts);
   const warn = (k: string) => conv.warn(k);
-  const isBlocks = /<!--\s+wp:[a-z]/.test(html);
+  const wp = opts.source !== 'html';
+  const isBlocks = wp && /<!--\s+wp:[a-z]/.test(html);
   if (isBlocks) dynamicBlocks(html, warn);
-  let src = expandShortcodes(html, warn);
-  if (!isBlocks) src = wpautop(src);
+  let src = wp ? expandShortcodes(html, warn) : html;
+  if (wp && !isBlocks) src = wpautop(src);
   const content = conv.blocks(parseHtml(src).children);
   // The editor's document needs at least one block; an empty paragraph renders nothing.
   if (!content.length) content.push({ type: 'paragraph' });

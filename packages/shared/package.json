@@ -14,7 +14,8 @@
     "./media": "./src/media/index.ts",
     "./seo": "./src/seo/index.ts",
     "./seo/analysis": "./src/seo/analysis.ts",
-    "./import": "./src/import/index.ts"
+    "./import": "./src/import/index.ts",
+    "./import/html": "./src/import/html.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

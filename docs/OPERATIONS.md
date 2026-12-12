@@ -128,6 +128,22 @@ after 7 days. Using it adds a passkey to the existing account and re-enables it 
 superadmin invite never removes rights; a site invite sets that site's role to the one in the invite.
 Encourage everyone to register a second passkey (on a phone or a security key) from their profile.
 
+## Connected AI apps
+
+AI apps connect over MCP with OAuth tokens (`docs/MCP.md`). Each person sees and disconnects their own apps
+under _Your account › Connected AI apps_; approvals and disconnections are in the audit log
+(`oauth.authorize`, `oauth.revoke`), and so is every change an app makes, under the person's name.
+
+Disabling a user stops their apps at once (tokens only work for active users). To cut off every app for
+everyone, for example after a leaked database export:
+
+```bash
+pnpm --filter @masterpress/worker exec wrangler d1 execute DB --remote --command "UPDATE oauth_grants SET revoked_at = unixepoch() WHERE revoked_at IS NULL; DELETE FROM oauth_tokens; DELETE FROM oauth_codes;"
+```
+
+People then connect their apps again. The database holds only hashes of tokens, so an export alone cannot be
+used to call `/mcp`, but revoking is cheap. Rotating `SESSION_SECRET` does not affect app tokens.
+
 ## Secrets
 
 | Secret           | Used for                                                                                    | Set with                            |

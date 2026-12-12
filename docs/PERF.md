@@ -92,6 +92,12 @@ publish path itself is still primed lazily.
 | Before Phase 6                                   | 2,507 KB | 452 KB |
 | `import * as z from 'zod'` (locales tree-shaken) | 1,896 KB | 371 KB |
 | Shard helpers moved out of the Drizzle module    | 1,678 KB | 335 KB |
+| MCP server and OAuth (Rev 8)                     | 1,888 KB | 389 KB |
+
+The MCP addition is mostly `marked` (81 KB, Markdown from AI apps), Zod's JSON Schema generator (49 KB, tool
+input schemas, built once per isolate) and the HTML converter shared with the importer (30 KB). These sit
+behind the lazy import of `/mcp`, so they are parsed but not evaluated on public or admin requests. The OAuth
+endpoints and consent API (about 40 KB) load with the admin app; public requests never evaluate them.
 
 Startup time is parse time plus global scope. Admin and public code are imported lazily, so a public
 request never evaluates WebAuthn, Zod schemas or the importer. Wrangler reports `startup_time_ms` on

@@ -199,7 +199,10 @@ masterpress/
 │  │  │  └─ dal/                # SITE-SCOPED repositories (the only DB access allowed outside db/)
 │  │  ├─ auth/                  # webauthn, sessions, csrf, rbac (capabilities), throttle, access-jwt
 │  │  ├─ api/                   # /api/v1/* routes: sites, users, posts, terms, media, menus, theme-parts,
-│  │  │                         #   settings, seo, redirects, 404s, comments, import, usage, ai, backups
+│  │  │                         #   settings, seo, redirects, 404s, comments, import, usage, ai, backups,
+│  │  │                         #   oauth (consent API, connected apps)
+│  │  ├─ oauth/                 # OAuth 2.1 server for AI apps: metadata, clients (CIMD/DCR), tokens
+│  │  ├─ mcp/                   # POST /mcp: protocol handler (both eras), tools, Markdown conversion
 │  │  ├─ public/                # pipeline (cache→R2→render), routes (single, archive, search, feeds,
 │  │  │                         #   sitemaps, robots, llms, comments POST), redirects, 404 logging
 │  │  ├─ render/                # page data loaders + theme invocation + HTML minify + ETag + CSP builder
@@ -945,3 +948,31 @@ Still open (not blocking; config only):
    the newer render generation instead of the per-scope max, which is equivalent in normal operation but
    lets isolates drop counters from before the restore. `tests/worker/recover.test.ts` reproduces the
    problem on real bindings and fails if either change is removed.
+
+### Rev 8 notes (MCP)
+
+1. masterPress is an MCP server at `POST /mcp` on the admin host, for AI apps (`docs/MCP.md`). Dual-era: the
+   stateless 2026-07-28 protocol (per-request `_meta`, `Mcp-Method`/`Mcp-Name` headers checked against the
+   body, `server/discover`) and the `initialize`-based 2025-03-26 … 2025-11-25 ones. JSON responses only, no
+   SSE and no sessions, so one request is one Worker invocation and nothing is held between them.
+2. The Worker is its own OAuth 2.1 authorization server (`worker/src/oauth/`, control tables in
+   `migrations/0008_oauth.sql`): RFC 8414 and RFC 9728 metadata, Client ID Metadata Documents (fetched with the
+   link checker's address guards, cached a day) and RFC 7591 registration for older clients, authorization
+   code + PKCE S256 only, RFC 8707 audience binding, RFC 9207 `iss`, rotating refresh tokens with replay
+   detection, RFC 7009 revocation. The consent page is an admin route behind a passkey session, so the
+   passkeys-only decision holds. Only hashes are stored; the nightly cron prunes expired rows.
+3. Tools (`worker/src/mcp/tools.ts`) are thin clients of the admin API, dispatched in-process as the
+   token's user. A module-private `WeakMap` keyed by the `Request` object carries the principal, so it cannot
+   be forged from the network; `csrf` lets such requests through only to `/api/v1/site/*` and
+   `/api/v1/auth/me`, and only reads for a read-only grant. RBAC, validation, audit and the publish pipeline
+   are exactly the editor's. Content crosses as Markdown (marked → HTML → the importer's converter in a new
+   plain-HTML mode that skips WordPress shortcodes and `wpautop`; a serializer for the way back) or as the
+   editor's JSON.
+4. Budget: verifying a token is one indexed D1 read; `last_used_at` is written at most hourly. Tool calls are
+   limited to 120 a minute per connection in isolate memory. The MCP code loads only on the first `/mcp`
+   request, so neither the public site nor the admin cold start pays for it.
+5. Exit tests: `tests/worker/oauth.test.ts` (metadata, registration, CIMD guards, authorize error routing,
+   consent, PKCE, code and refresh replay, confidential clients, revocation, audit),
+   `tests/worker/mcp.test.ts` (both eras, header validation, version errors, audience, scopes and step-up,
+   principal path limits, every tool against real roles, Markdown round trips), query plans for every OAuth
+   statement, and the e2e consent flow with a virtual passkey (`tests/e2e/mcp.ts`).

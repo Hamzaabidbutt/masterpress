@@ -19,6 +19,8 @@ import { FEED_SQL } from '../../worker/src/db/dal/feeds';
 import { SYSTEM_SQL } from '../../worker/src/db/dal/system';
 import { CRON_INDEX_ALLOWLIST } from '../../worker/src/db/rules';
 import { schema } from '../../worker/src/db/schema';
+import { OAUTH_CLIENT_SQL } from '../../worker/src/oauth/clients';
+import { OAUTH_SQL } from '../../worker/src/oauth/tokens';
 
 const J = '["a","b"]';
 const importParams: Record<keyof typeof IMPORT_SQL, unknown[]> = {
@@ -51,6 +53,10 @@ const CONTROL_TABLES = new Set([
   'audit_log',
   'usage_daily',
   'jobs',
+  'oauth_clients',
+  'oauth_grants',
+  'oauth_codes',
+  'oauth_tokens',
 ]);
 
 async function tables() {
@@ -182,6 +188,26 @@ describe('query plans', () => {
       sql,
       k === 'members' ? [1, '[1,2]', 1] : [1],
     ]),
+    // OAuth for AI apps (control DB): every read, burn, touch and prune.
+    ['oauth: active grant for app', OAUTH_SQL.activeGrantFor, [1, 'c', 'r']],
+    ['oauth: take code', OAUTH_SQL.takeCode, ['h', 1]],
+    ['oauth: code state', OAUTH_SQL.codeState, ['h']],
+    ['oauth: grant', OAUTH_SQL.grant, [1]],
+    ['oauth: take refresh', OAUTH_SQL.takeRefresh, ['h', 1]],
+    ['oauth: refresh state', OAUTH_SQL.refreshState, ['h']],
+    ['oauth: access token', OAUTH_SQL.access, ['h']],
+    ['oauth: touch grant', OAUTH_SQL.touchGrant, [1, 1]],
+    ['oauth: token grant', OAUTH_SQL.tokenGrant, ['h']],
+    ['oauth: revoke grant', OAUTH_SQL.revokeGrant, [1, 1]],
+    ['oauth: delete grant tokens', OAUTH_SQL.deleteGrantTokens, [1]],
+    ['oauth: delete grant codes', OAUTH_SQL.deleteGrantCodes, [1]],
+    ['oauth: list grants', OAUTH_SQL.listGrants, [1]],
+    ['oauth: grant owner', OAUTH_SQL.grantOwner, [1, 1]],
+    ['oauth: prune codes (cron)', OAUTH_SQL.pruneCodes, [1]],
+    ['oauth: prune tokens (cron)', OAUTH_SQL.pruneTokens, [1]],
+    ['oauth: prune revoked (cron)', OAUTH_SQL.pruneRevoked, [1]],
+    ['oauth: client', OAUTH_CLIENT_SQL.get, ['c']],
+    ['oauth: prune clients (cron)', OAUTH_CLIENT_SQL.pruneUnused, [1, 1]],
     ['broken links report', LINK_SQL.broken, [1, 500]],
     ['unreachable links report', LINK_SQL.unreachable, [1, 500]],
     ['links summary', LINK_SQL.summary, [1]],
