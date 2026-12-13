@@ -6,7 +6,7 @@
  * After the batch: the post's stored public page is deleted and a render is queued (public/invalidate.ts).
  */
 import { type Actor, can, canOnPost } from '@masterpress/shared/auth';
-import { ContentError } from '@masterpress/shared/blocks';
+import { ContentError, walkContent } from '@masterpress/shared/blocks';
 import { buildPostPath, isReservedPath, referencedIds, validateMeta } from '@masterpress/shared/content';
 import { MAX_BODY_BYTES, type PreparedSave, prepareSave } from '@masterpress/shared/publish';
 import { type PostSave, PostStatus } from '@masterpress/shared/schemas';
@@ -21,6 +21,7 @@ import { modelDal } from '../db/dal/model';
 import { type LinkRow, type PostRecord, type PostRef, postsDal, urlHash } from '../db/dal/posts';
 import { clock } from '../lib/time';
 import { dropStored, enqueueRender } from '../public/invalidate';
+import { renderPath } from '../public/render';
 import { type AppEnv, audit, type Ctx, contentDb, readJson, readText, sameDb } from './context';
 
 export const postRoutes = new Hono<AppEnv>();
@@ -574,6 +575,48 @@ postRoutes.get('/posts/:id', async (c) => {
       delete: canOnPost(c.get('actor'), 'delete', post),
     },
   });
+});
+
+const PreviewInput = z.object({
+  /** Unsaved edits from the editor; each one falls back to the saved value when absent. */
+  title: z.string().max(500).optional(),
+  excerpt: z.string().max(2000).optional(),
+  content: z.unknown().optional(),
+});
+
+/**
+ * Renders the post as visitors would see it, in the site's theme, whatever its status (draft, pending,
+ * scheduled, private, published), optionally with the editor's unsaved title/excerpt/content. Nothing is
+ * saved, stored or cached. The admin shows it in a script-less sandboxed frame; the page's own HTML
+ * is already sanitised by the walker, like on the public site.
+ */
+postRoutes.post('/posts/:id/preview', async (c) => {
+  const post = await visiblePost(c, num(c.req.param('id')));
+  const input = await readJson(c, PreviewInput, MAX_BODY_BYTES);
+  const actor = c.get('actor');
+  const hosts = await siteHosts(c);
+  let contentHtml: string | undefined;
+  if (input.content !== undefined) {
+    try {
+      contentHtml = walkContent(input.content, walkOptions(actor, hosts, !!post.featuredMediaId)).html;
+    } catch (e) {
+      if (e instanceof ContentError) throw bad(e.message, 422);
+      throw e;
+    }
+  }
+  const out = await renderPath(
+    c.env,
+    c.get('site'),
+    hosts[0] ? `https://${hosts[0]}` : new URL(c.req.url).origin,
+    '/',
+    null,
+    undefined,
+    { postId: post.id, title: input.title, excerpt: input.excerpt, contentHtml },
+  );
+  // A trashed post renders as a 404 page: say so instead of previewing the theme's "not found" screen.
+  if (out.kind !== 'page' || out.status !== 200)
+    throw bad('Nothing to preview: restore this post from the trash first', 404);
+  return c.json({ kind: 'page', status: out.status, html: out.html, postStatus: post.status });
 });
 
 function parseSeo(r: Record<string, unknown>) {

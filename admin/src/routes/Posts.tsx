@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'wouter';
+import { PostPreview } from '../components/PostPreview';
 import { Alert, Badge, Button, cx, Empty, fmtDate, Input, PageHeader, Spinner } from '../components/ui';
 import { del, errorMessage, get, post } from '../lib/api';
 import { useLoad, useSession } from '../lib/session';
@@ -22,6 +23,7 @@ export default function Posts({ type }: { type: string }) {
   const [pages, setPages] = useState<PostListItem[][]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [previewId, setPreviewId] = useState<number | null>(null);
   const typeInfo = useLoad(() => get<{ types: PostType[] }>('/site/types'), [site?.id]);
   const counts = useLoad(
     () => get<{ counts: Record<string, number> }>(`/site/posts/counts?type=${type}`),
@@ -170,13 +172,23 @@ export default function Posts({ type }: { type: string }) {
                         </Button>
                       </span>
                     ) : (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => act(() => post(`/site/posts/${p.id}/trash`))}
-                      >
-                        Trash
-                      </Button>
+                      <span className="flex justify-end gap-1">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          aria-label={`Preview ${p.title || 'untitled'}`}
+                          onClick={() => setPreviewId(p.id)}
+                        >
+                          Preview
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => act(() => post(`/site/posts/${p.id}/trash`))}
+                        >
+                          Trash
+                        </Button>
+                      </span>
                     )}
                   </td>
                 </tr>
@@ -185,6 +197,7 @@ export default function Posts({ type }: { type: string }) {
           </table>
         )}
       </div>
+      {previewId && <PostPreview postId={previewId} onClose={() => setPreviewId(null)} />}
       {cursor && (
         <div className="mt-3 text-center">
           <Button variant="secondary" onClick={() => void more()}>

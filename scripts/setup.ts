@@ -7,7 +7,7 @@
  *   pnpm bootstrap --admin-host admin.example.com --media-host media.example.com --email you@example.com
  *       Cloudflare (free plan): creates D1, KV, R2 buckets and the queue if missing, writes their ids into
  *       worker/wrangler.jsonc, applies migrations, deploys, stores SESSION_SECRET with `wrangler secret`,
- *       and prints a one-time passkey invite for the first superadmin. Safe to re-run.
+ *       and prints a one-time invite link (you choose your password there) for the first superadmin. Safe to re-run.
  */
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -58,7 +58,7 @@ function local(flags: Record<string, string | true>) {
   const email = typeof flags.email === 'string' ? flags.email : 'admin@example.com';
   log.step('First superadmin');
   runInvite([email, '--superadmin', '--local']);
-  console.log('Next: `pnpm dev`, then open the link above (passkeys work on http://localhost).');
+  console.log('Next: `pnpm dev`, then open the link above (password sign-in works on http://localhost).');
 }
 
 function remote(flags: Record<string, string | true>) {

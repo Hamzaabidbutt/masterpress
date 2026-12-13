@@ -1,12 +1,12 @@
 /**
  * Consent page for AI apps connecting over MCP (/admin/connect?…, reached from /oauth/authorize).
- * Signing in here is the normal passkey sign-in; the app never sees it. Everything shown comes from the
+ * Signing in here is the normal sign-in (password or passkey); the app never sees it. Everything shown comes from the
  * server, which re-validates the app's request on every call.
  */
 import { useEffect, useState } from 'react';
+import { SignInForm } from '../components/SignInForm';
 import { Alert, Button, Spinner } from '../components/ui';
 import { errorMessage, get, post } from '../lib/api';
-import { signIn } from '../lib/passkeys';
 import { useSession } from '../lib/session';
 
 interface ConnectRequest {
@@ -30,7 +30,7 @@ function Frame({ children }: { children: React.ReactNode }) {
 }
 
 export function Connect() {
-  const { me, loading, reload } = useSession();
+  const { me, loading } = useSession();
   const params = window.location.search;
   const [req, setReq] = useState<ConnectRequest | null>(null);
   const [error, setError] = useState('');
@@ -80,31 +80,9 @@ export function Connect() {
       <Frame>
         <div>
           <h1 className="text-xl font-semibold">Connect an AI app</h1>
-          <p className="mt-1 text-sm text-zinc-600">Sign in with your passkey to continue.</p>
+          <p className="mt-1 text-sm text-zinc-600">Sign in to continue.</p>
         </div>
-        {error && <Alert>{error}</Alert>}
-        <Button
-          className="w-full"
-          disabled={busy}
-          onClick={async () => {
-            setBusy(true);
-            setError('');
-            try {
-              await signIn();
-              await reload();
-            } catch (e) {
-              setError(
-                e instanceof Error && e.name === 'NotAllowedError'
-                  ? 'Sign-in was cancelled.'
-                  : errorMessage(e),
-              );
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          {busy ? 'Waiting for passkey…' : 'Sign in with a passkey'}
-        </Button>
+        <SignInForm />
       </Frame>
     );
 

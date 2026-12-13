@@ -131,6 +131,11 @@ export async function renderPath(
   query: SearchQuery | null,
   /** Admin preview: swap in a draft theme (customizer, parts, identity, reading). Never stored. */
   draft?: (st: SiteTheme) => SiteTheme,
+  /**
+   * Admin post preview: render this post whatever its status (draft, pending, scheduled, private),
+   * optionally with unsaved edits on top. `path` is ignored. Nothing is stored or cached.
+   */
+  preview?: { postId: number; title?: string; excerpt?: string; contentHtml?: string },
 ): Promise<RenderResult> {
   const { db, control, shared } = contentHandles(env, site.shard);
   const q = publicDal(db, site.id);
@@ -141,7 +146,7 @@ export async function renderPath(
   const listPath = pm ? pm[1] || '/' : path;
   const page = pm ? Number(pm[2]) : 1;
   const isSearch = path === '/search';
-  const lookup = !isSearch && listPath !== '/';
+  const lookup = !preview && !isSearch && listPath !== '/';
 
   const stmts: D1PreparedStatement[] = [];
   if (shared) stmts.push(q.versions(control));
@@ -187,7 +192,22 @@ export async function renderPath(
   const reading = st.reading;
   const frontId = reading.front === 'page' ? reading.frontPageId : null;
 
-  if (isSearch) route = { r: 'search' };
+  if (preview) {
+    const row = await q.postAnyById(preview.postId).first<SingleRow>();
+    if (row) {
+      route = {
+        r: 'single',
+        isFront: false,
+        row: {
+          ...row,
+          path: row.path ?? `/_preview/${row.id}`,
+          title: preview.title ?? row.title,
+          excerpt: preview.excerpt ?? row.excerpt,
+          contentHtml: preview.contentHtml ?? row.contentHtml,
+        },
+      };
+    }
+  } else if (isSearch) route = { r: 'search' };
   else if (listPath === '/') {
     if (frontId) {
       const row = await q.postById(frontId).first<SingleRow>();

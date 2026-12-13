@@ -161,6 +161,15 @@ export function publicDal(d: D1Handle, siteId: number) {
            FROM posts p ${JOINS} WHERE p.site_id = ? AND p.id = ? AND p.status = 'published'`,
         )
         .bind(siteId, id),
+    /** Admin preview: any status except trash. Never used by the public pipeline. */
+    postAnyById: (id: number) =>
+      d
+        .prepare(
+          `SELECT ${CARD}, p.status, p.parent_id AS parentId, p.content_html AS contentHtml, a.bio AS authorBio,
+             p.comment_status AS commentStatus, ${SINGLE_EXTRA}
+           FROM posts p ${JOINS} WHERE p.site_id = ? AND p.id = ? AND p.status <> 'trash'`,
+        )
+        .bind(siteId, id),
     termByPath: (path: string) =>
       d
         .prepare(

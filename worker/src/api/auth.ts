@@ -1,6 +1,8 @@
 /**
- * Passkey-only authentication (ARCHITECTURE §2 Auth, §6.11).
- *  - Login is usernameless (discoverable credentials, user verification required).
+ * Authentication (ARCHITECTURE §2 Auth, §6.11): email + password, with passkeys as an optional second method.
+ *  - Password login: PBKDF2 + server-side pepper (auth/password.ts), throttled per IP and per account,
+ *    with one generic error for unknown email, wrong password and disabled account.
+ *  - Passkey login is usernameless (discoverable credentials, user verification required).
  *  - The WebAuthn challenge lives in a signed, purpose-bound, 5-minute HttpOnly cookie: no D1 write
  *    for an unauthenticated request until verification succeeds.
  *  - Accounts are created only through one-time invites (CLI bootstrap or admin UI).
@@ -19,6 +21,7 @@ import { HTTPException } from 'hono/http-exception';
 import * as z from 'zod';
 import { auditStatement } from '../auth/audit';
 import { sha256Hex } from '../auth/crypto';
+import { hashPassword, MAX_LENGTH, passwordProblem, verifyPassword } from '../auth/password';
 import { createSession, revokeSession, SESSION_COOKIE, SESSION_TTL } from '../auth/sessions';
 import { signPayload, verifyPayload } from '../auth/signed';
 import { AUTH_RULES, hit } from '../auth/throttle';
@@ -53,6 +56,16 @@ const InviteVerify = InviteOptions.extend({
   nickname: z.string().trim().max(60).optional(),
   response: Credential,
 });
+const Password = z.string().min(1).max(MAX_LENGTH);
+const PasswordLogin = z.object({
+  email: z.string().trim().toLowerCase().email().max(254),
+  password: Password,
+});
+const InvitePassword = InviteOptions.extend({
+  displayName: z.string().trim().min(1).max(80).optional(),
+  password: Password,
+});
+const ChangePassword = z.object({ currentPassword: Password.optional(), newPassword: Password });
 const AddVerify = z.object({ nickname: z.string().trim().max(60).optional(), response: Credential });
 
 const cookieOpts = { secure: true, httpOnly: true, sameSite: 'Strict', path: '/' } as const;
@@ -197,6 +210,40 @@ authRoutes.post('/login/verify', async (c) => {
   return c.json({ ok: true });
 });
 
+authRoutes.post('/login/password', async (c) => {
+  await throttle(c, 'ip');
+  const { email, password } = await readJson(c, PasswordLogin);
+  const db = c.get('cdb');
+  const wait = await hit(db, `account:${await sha256Hex(email)}`, AUTH_RULES.account);
+  if (wait > 0) {
+    c.header('retry-after', String(wait));
+    throw new HTTPException(429, { message: 'Too many attempts for this account, try again later' });
+  }
+  const user = await db
+    .prepare("SELECT id, password_hash FROM users WHERE email = ? AND status = 'active'")
+    .bind(email)
+    .first<{ id: number; password_hash: string | null }>();
+  const res = await verifyPassword(c.env, user?.password_hash ?? null, password);
+  if (!user || !res.ok) throw new HTTPException(401, { message: 'Email or password is incorrect' });
+  const stmts = [
+    auditStatement(db, {
+      userId: user.id,
+      action: 'auth.login',
+      meta: { method: 'password' },
+      ipHash: await clientIpHash(c),
+    }),
+  ];
+  if (res.needsRehash)
+    stmts.push(
+      db
+        .prepare('UPDATE users SET password_hash = ? WHERE id = ?')
+        .bind(await hashPassword(c.env, password), user.id),
+    );
+  await db.batch(stmts);
+  await startSession(c, user.id);
+  return c.json({ ok: true });
+});
+
 authRoutes.post('/logout', async (c) => {
   const u = c.get('user');
   if (u) {
@@ -270,6 +317,19 @@ authRoutes.post('/invite/verify', async (c) => {
   if (!reg.verified) throw new HTTPException(400, { message: 'Passkey registration failed' });
   await burnChallenge(c, chal.c);
 
+  return acceptInvite(c, hash, body.displayName, {
+    passkey: [...credentialRow(reg.registrationInfo), body.nickname ?? null],
+  });
+});
+
+type Credential = {
+  /** [id, publicKey, counter, transports, aaguid, backedUp, nickname] */
+  passkey?: readonly [string, Uint8Array, number, string | null, string, number, string | null];
+  passwordHash?: string;
+};
+
+/** Consumes the invite (single use), creates or updates the account with its first credential, and signs in. */
+async function acceptInvite(c: Ctx, hash: string, displayName: string | undefined, cred: Credential) {
   const db = c.get('cdb');
   const now = clock.now();
   // Consume first (atomic, single-use); undo if the rest fails.
@@ -281,25 +341,34 @@ authRoutes.post('/invite/verify', async (c) => {
     .first<{ email: string; site_id: number | null; role: string | null; is_superadmin: number }>();
   if (!inv) throw new HTTPException(410, { message: 'This invite link is invalid or has expired' });
 
-  const displayName = body.displayName ?? inv.email.split('@')[0]!;
+  const name = displayName ?? inv.email.split('@')[0]!;
   const userIdSql = '(SELECT id FROM users WHERE email = ?)';
   const stmts = [
     db
       .prepare(
-        `INSERT INTO users (email, display_name, is_superadmin, created_at) VALUES (?, ?, ?, ?)
-         ON CONFLICT (email) DO UPDATE SET is_superadmin = MAX(is_superadmin, excluded.is_superadmin), status = 'active'`,
+        `INSERT INTO users (email, display_name, is_superadmin, created_at, password_hash, password_changed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (email) DO UPDATE SET is_superadmin = MAX(is_superadmin, excluded.is_superadmin), status = 'active',
+           password_hash = COALESCE(excluded.password_hash, password_hash),
+           password_changed_at = COALESCE(excluded.password_changed_at, password_changed_at)`,
       )
-      .bind(inv.email, displayName, inv.is_superadmin, now),
-    db
-      .prepare(INSERT_PASSKEY.replace('VALUES (?, ?,', `VALUES (?, ${userIdSql},`))
       .bind(
-        credentialRow(reg.registrationInfo)[0],
         inv.email,
-        ...credentialRow(reg.registrationInfo).slice(1),
-        body.nickname ?? null,
+        name,
+        inv.is_superadmin,
         now,
+        cred.passwordHash ?? null,
+        cred.passwordHash ? now : null,
       ),
   ];
+  if (cred.passkey) {
+    const [id, ...rest] = cred.passkey;
+    stmts.push(
+      db
+        .prepare(INSERT_PASSKEY.replace('VALUES (?, ?,', `VALUES (?, ${userIdSql},`))
+        .bind(id, inv.email, ...rest, now),
+    );
+  }
   if (inv.site_id && inv.role) {
     stmts.push(
       db
@@ -318,6 +387,9 @@ authRoutes.post('/invite/verify', async (c) => {
       )
       .bind(inv.site_id, inv.email, hash.slice(0, 12), await clientIpHash(c), now),
   );
+  // A recovery invite that sets a password must also end every session that existed before it.
+  if (cred.passwordHash)
+    stmts.push(db.prepare(`DELETE FROM sessions WHERE user_id = ${userIdSql}`).bind(inv.email));
   try {
     await db.batch(stmts);
   } catch (e) {
@@ -330,6 +402,17 @@ authRoutes.post('/invite/verify', async (c) => {
     .first<{ id: number }>();
   await startSession(c, user!.id);
   return c.json({ ok: true });
+}
+
+authRoutes.post('/invite/password', async (c) => {
+  await throttle(c, 'invite');
+  const body = await readJson(c, InvitePassword);
+  const inv = await liveInvite(c, body.token);
+  const problem = passwordProblem(body.password, inv.email);
+  if (problem) throw new HTTPException(422, { message: problem });
+  return acceptInvite(c, inv.token_hash, body.displayName, {
+    passwordHash: await hashPassword(c.env, body.password),
+  });
 });
 
 // ───────────── signed-in user ─────────────
@@ -359,14 +442,60 @@ authRoutes.get('/me', requireUser, async (c) => {
 });
 
 authRoutes.get('/passkeys', requireUser, async (c) => {
-  const { results } = await c
-    .get('cdb')
-    .prepare(
-      'SELECT id, nickname, backed_up AS backedUp, created_at AS createdAt, last_used_at AS lastUsedAt FROM passkeys WHERE user_id = ? ORDER BY created_at',
-    )
-    .bind(c.get('user')!.userId)
-    .all();
-  return c.json({ passkeys: results });
+  const db = c.get('cdb');
+  const uid = c.get('user')!.userId;
+  const [{ results }, pw] = await Promise.all([
+    db
+      .prepare(
+        'SELECT id, nickname, backed_up AS backedUp, created_at AS createdAt, last_used_at AS lastUsedAt FROM passkeys WHERE user_id = ? ORDER BY created_at',
+      )
+      .bind(uid)
+      .all(),
+    db
+      .prepare(
+        'SELECT password_hash IS NOT NULL AS has, password_changed_at AS changedAt FROM users WHERE id = ?',
+      )
+      .bind(uid)
+      .first<{ has: number; changedAt: number | null }>(),
+  ]);
+  return c.json({ passkeys: results, password: { set: !!pw?.has, changedAt: pw?.changedAt ?? null } });
+});
+
+/** Sets or changes the password. Changing needs the current one; every other session is signed out. */
+authRoutes.put('/password', requireUser, async (c) => {
+  const u = c.get('user')!;
+  const db = c.get('cdb');
+  const body = await readJson(c, ChangePassword);
+  const wait = await hit(db, `pwchange:${u.userId}`, AUTH_RULES.pwchange);
+  if (wait > 0) {
+    c.header('retry-after', String(wait));
+    throw new HTTPException(429, { message: 'Too many attempts, try again later' });
+  }
+  const row = await db
+    .prepare('SELECT password_hash FROM users WHERE id = ?')
+    .bind(u.userId)
+    .first<{ password_hash: string | null }>();
+  if (row?.password_hash) {
+    const ok = body.currentPassword
+      ? (await verifyPassword(c.env, row.password_hash, body.currentPassword)).ok
+      : false;
+    if (!ok) throw new HTTPException(403, { message: 'Your current password is incorrect' });
+  }
+  const problem = passwordProblem(body.newPassword, u.email);
+  if (problem) throw new HTTPException(422, { message: problem });
+  const now = clock.now();
+  await db.batch([
+    db
+      .prepare('UPDATE users SET password_hash = ?, password_changed_at = ? WHERE id = ?')
+      .bind(await hashPassword(c.env, body.newPassword), now, u.userId),
+    db.prepare('DELETE FROM sessions WHERE user_id = ? AND id <> ?').bind(u.userId, u.sessionId),
+    auditStatement(db, {
+      userId: u.userId,
+      action: row?.password_hash ? 'auth.password_changed' : 'auth.password_set',
+      ipHash: await clientIpHash(c),
+    }),
+  ]);
+  return c.json({ ok: true });
 });
 
 authRoutes.post('/passkeys/options', requireUser, async (c) => {
@@ -425,15 +554,19 @@ authRoutes.delete('/passkeys/:id', requireUser, async (c) => {
   const u = c.get('user')!;
   const id = c.req.param('id');
   const db = c.get('cdb');
-  // Never delete the last passkey: it would lock the account (recovery needs an invite).
+  // Never remove the last way to sign in: it would lock the account (recovery needs an invite).
   const res = await db
     .prepare(
       `DELETE FROM passkeys WHERE id = ?1 AND user_id = ?2
-       AND (SELECT COUNT(*) FROM passkeys WHERE user_id = ?2) > 1 RETURNING id`,
+       AND ((SELECT COUNT(*) FROM passkeys WHERE user_id = ?2) > 1
+            OR (SELECT password_hash IS NOT NULL FROM users WHERE id = ?2)) RETURNING id`,
     )
     .bind(id, u.userId)
     .first();
-  if (!res) throw new HTTPException(409, { message: 'Passkey not found, or it is your only passkey' });
+  if (!res)
+    throw new HTTPException(409, {
+      message: 'Passkey not found, or it is your only way to sign in (set a password first)',
+    });
   await audit(c, { action: 'auth.passkey_removed', entityType: 'passkey', entityId: id.slice(0, 16) });
   return c.json({ ok: true });
 });

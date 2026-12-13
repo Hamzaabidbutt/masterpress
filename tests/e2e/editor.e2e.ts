@@ -1,7 +1,7 @@
 /**
  * End-to-end editor flow against a real `wrangler dev` (local D1/R2/KV in a throwaway directory):
- * invite → passkey registration (CDP virtual authenticator) → create site → write a post with a heading
- * and an uploaded image (encoded to AVIF/WebP in the browser) → publish → reload → sign out → passkey
+ * invite → password account → passkey added from Account (CDP virtual authenticator) → create site → write a post with a heading
+ * and an uploaded image (encoded to AVIF/WebP in the browser) → publish → reload → sign out → wrong then right password, passkey
  * sign-in; then the Phase 3 public-site and appearance checks in ./site.ts (zero JS, axe, keyboard and
  * no-JS menus, customizer/hooks/menus/presets reaching the site, Lighthouse), the SEO flows (e2e/seo.ts) and the
  * Phase 5 tools (e2e/tools.ts: WordPress import, search, feeds, backups, links, usage) and the Phase 6 demo
@@ -95,10 +95,13 @@ function step(name: string) {
   console.log(`  • ${name}`);
 }
 
+const E2E_EMAIL = 'e2e-admin@example.com';
+const E2E_PASSWORD = 'e2e correct horse battery';
+
 async function main() {
   step('migrating a fresh local database');
   wrangler(['d1', 'migrations', 'apply', 'DB', '--local', '--persist-to', persist]);
-  const inv = buildInvite({ email: 'e2e-admin@example.com', superadmin: true });
+  const inv = buildInvite({ email: E2E_EMAIL, superadmin: true });
   wrangler(['d1', 'execute', 'DB', '--local', '--persist-to', persist, '--command', inv.sql]);
 
   step(`starting wrangler dev on :${PORT}`);
@@ -146,10 +149,12 @@ async function main() {
       },
     });
 
-    step('accepting the invite with a new passkey');
+    step('accepting the invite with a password');
     await page.goto(`/admin/invite#${inv.token}`);
     await page.fill('#name', 'E2E Admin');
-    await page.getByRole('button', { name: 'Create passkey and continue' }).click();
+    await page.fill('#new-password', E2E_PASSWORD);
+    await page.fill('#repeat-password', E2E_PASSWORD);
+    await page.getByRole('button', { name: 'Create account' }).click();
     await page.getByText('You are not a member of any site yet.').waitFor();
 
     step('creating a site');
@@ -182,6 +187,32 @@ async function main() {
       .first()
       .click({ timeout: 60_000 });
     await body.locator('img').waitFor();
+
+    step('previewing the unpublished new post (saves a draft, opens the preview in the theme)');
+    await page.getByRole('button', { name: 'Preview', exact: true }).click();
+    const preview = page.getByRole('dialog', { name: 'Preview' });
+    await preview.getByText(/not visible to the public/).waitFor();
+    const shown = page.frameLocator('iframe[title="Post preview"]');
+    await shown.getByRole('heading', { name: 'Hello from Playwright' }).first().waitFor();
+    await shown.getByText('A section').waitFor();
+    await preview.getByRole('button', { name: 'Mobile' }).click();
+    await preview.getByRole('button', { name: 'Close preview' }).click();
+    await preview.waitFor({ state: 'detached' });
+    const draftId = Number(/\/admin\/edit\/(\d+)$/.exec(page.url())?.[1]);
+    if (!draftId) problems.push('preview of a new post did not save a draft');
+    const probe = await ctx.newPage();
+    const live = await probe.goto(`http://blog.localhost:${PORT}/hello-from-playwright`);
+    await probe.close();
+    if (live?.status() === 200) problems.push('the draft was publicly reachable before publishing');
+
+    step('previewing unsaved edits');
+    // Click inside the first paragraph (the middle of the editor would select the image and typing would replace it).
+    await body.getByText('An opening paragraph written by a robot.').click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' Unsaved extra words.');
+    await page.getByRole('button', { name: 'Preview', exact: true }).click();
+    await page.frameLocator('iframe[title="Post preview"]').getByText('Unsaved extra words.').waitFor();
+    await page.getByRole('button', { name: 'Close preview' }).click();
 
     step('publishing');
     await page.getByRole('button', { name: 'Publish' }).click();
@@ -244,15 +275,29 @@ async function main() {
       if (low.length) problems.push(`lighthouse ${name} below target: ${JSON.stringify(low)}`);
     }
 
-    step('signing out and back in with the passkey');
+    step('signing out; a wrong password is refused, the right one signs in');
     await page.getByRole('button', { name: 'Sign out' }).click();
-    await page.getByRole('button', { name: 'Sign in with a passkey' }).click();
+    await page.fill('#email', E2E_EMAIL);
+    await page.fill('#password', 'not the right password');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByText('Email or password is incorrect').waitFor();
+    await page.fill('#password', E2E_PASSWORD);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await page.getByRole('link', { name: 'Hello from Playwright' }).waitFor();
 
-    // MCP: an AI app connects while signed out (passkey sign-in on the consent page), writes, is disconnected.
+    step('adding a passkey from the account page and signing in with it');
+    await page.goto('/admin/account');
+    await page.fill('#pk-nick', 'E2E key');
+    await page.getByRole('button', { name: 'Add passkey' }).click();
+    await page.getByText('Passkey added.').waitFor();
     await page.getByRole('button', { name: 'Sign out' }).click();
-    await page.getByRole('button', { name: 'Sign in with a passkey' }).waitFor();
-    await mcpChecks({ admin: page, origin: BASE, step });
+    await page.getByRole('button', { name: 'Use a passkey instead' }).click();
+    await page.getByRole('link', { name: 'Hello from Playwright' }).waitFor();
+
+    // MCP: an AI app connects while signed out (password sign-in on the consent page), writes, is disconnected.
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
+    await mcpChecks({ admin: page, origin: BASE, step, email: E2E_EMAIL, password: E2E_PASSWORD });
 
     if (problems.length) throw new Error(`Browser problems:\n${problems.join('\n')}`);
     console.log('e2e: editor and site flows passed');

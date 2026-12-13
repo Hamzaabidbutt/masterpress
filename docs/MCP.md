@@ -16,7 +16,7 @@ as the editor.
    claude mcp add --transport http masterpress https://admin.example.com/mcp
    ```
 
-3. The app opens a masterPress page in your browser. Sign in with your passkey if asked, check the app's name
+3. The app opens a masterPress page in your browser. Sign in with your password or passkey if asked, check the app's name
    and where it will send you back to, choose **Read only** or **Read and write**, and select **Allow**.
 
 There is nothing to copy by hand and no API key: the app gets its own tokens through OAuth. To cut an app off,
@@ -62,7 +62,7 @@ HTML in what an app sends are dropped, as they are in the editor.
     with the same address guards as the link checker) or by registering at `/oauth/register` (RFC 7591;
     10 per hour per address; unused registrations are removed after 7 days).
   - Authorization code with PKCE (S256) only; `state` and `iss` (RFC 9207) come back to the app. The consent
-    page is part of the admin and needs a passkey session, so passkeys stay the only way to sign in.
+    page is part of the admin and needs a signed-in session (password or passkey).
   - Tokens are bound to `https://<admin host>/mcp` (RFC 8707). Access tokens last 1 hour; refresh tokens last
     30 days and change on every use. A refresh token or code presented a second time (after a 30-second grace
     for retries) ends the whole connection. Only SHA-256 hashes of codes, tokens and client secrets are stored.

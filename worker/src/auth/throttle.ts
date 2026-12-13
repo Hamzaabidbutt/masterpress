@@ -12,6 +12,9 @@ export interface ThrottleRule {
 export const AUTH_RULES = {
   ip: { limit: 30, windowSec: 600 },
   invite: { limit: 10, windowSec: 3600 },
+  /** Password guesses against one account, from anywhere (on top of the per-IP rule). */
+  account: { limit: 10, windowSec: 900 },
+  pwchange: { limit: 10, windowSec: 3600 },
 } satisfies Record<string, ThrottleRule>;
 
 const SQL = `INSERT INTO auth_throttle (key, window_start, attempts) VALUES (?1, ?2, 1)

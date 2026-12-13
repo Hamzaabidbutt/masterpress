@@ -2,6 +2,7 @@ import type { FieldDef } from '@masterpress/shared/content';
 import { EditorContent, type JSONContent, useEditor } from '@tiptap/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation } from 'wouter';
+import { PostPreview, type PreviewEdits } from '../components/PostPreview';
 import {
   Alert,
   Badge,
@@ -65,6 +66,8 @@ const SERVER_EVERY_MS = 60_000;
 type Notice = { tone: 'error' | 'success' | 'info'; text: string };
 /** One-shot message handed from the "new post" editor to the "edit post" editor after the first save. */
 let flash: { postId: number; notice: Notice } | null = null;
+/** Set when "Preview" on a new post saved its first draft: the next editor opens the preview itself. */
+let previewAfterSave: number | null = null;
 function takeFlash(postId: number | undefined): Notice | null {
   if (!flash || flash.postId !== postId) return null;
   const n = flash.notice;
@@ -162,6 +165,13 @@ function EditorForm({
   const [scheduleAt, setScheduleAt] = useState(p?.scheduledFor ? toLocalInput(p.scheduledFor) : '');
   const [picker, setPicker] = useState<'content' | 'featured' | null>(null);
   const [saving, setSaving] = useState(false);
+  const [previewing, setPreviewing] = useState<PreviewEdits | null>(() => {
+    if (p?.id && previewAfterSave === p.id) {
+      previewAfterSave = null;
+      return {};
+    }
+    return null;
+  });
   const [notice, setNotice] = useState<Notice | null>(() => takeFlash(p?.id));
   const [restoreOffer, setRestoreOffer] = useState<LocalDraft | null>(null);
   const [revisions, setRevisions] = useState<Array<{
@@ -267,7 +277,7 @@ function EditorForm({
     return ids;
   }
 
-  async function save(target: PostStatus) {
+  async function save(target: PostStatus, opts: { preview?: boolean } = {}) {
     if (!editor) return;
     const problems = can('seo.edit_post') ? seoProblems(seo) : [];
     if (problems.length) {
@@ -317,6 +327,7 @@ function EditorForm({
       if (!postId) {
         await clearDraft(draftKey(siteId, `new-${typeInfo.name}`)).catch(() => undefined);
         setPostId(r.post.id);
+        if (opts.preview) previewAfterSave = r.post.id;
         // /new → /edit is a different route, so this editor unmounts: carry the notice across.
         flash = {
           postId: r.post.id,
@@ -479,6 +490,17 @@ function EditorForm({
                 }
               >
                 {isLive || status === 'scheduled' ? 'Switch to draft' : 'Save draft'}
+              </Button>
+              <Button
+                variant="secondary"
+                disabled={saving}
+                onClick={() => {
+                  // A new post has nothing to render yet: save it as a draft first, then the editor opens the preview.
+                  if (!postId) return void save('draft', { preview: true });
+                  setPreviewing({ title, excerpt: excerpt || undefined, content: editor?.getJSON() });
+                }}
+              >
+                Preview
               </Button>
               {saving && <Spinner />}
             </div>
@@ -679,6 +701,13 @@ function EditorForm({
           setPicker(null);
         }}
       />
+      {previewing && postId && (
+        <PostPreview
+          postId={postId}
+          edits={Object.keys(previewing).length ? previewing : undefined}
+          onClose={() => setPreviewing(null)}
+        />
+      )}
     </div>
   );
 }

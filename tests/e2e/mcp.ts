@@ -12,6 +12,8 @@ export interface McpEnv {
   admin: Page;
   origin: string;
   step: (s: string) => void;
+  email: string;
+  password: string;
 }
 
 const REDIRECT = 'http://127.0.0.1:47811/callback';
@@ -22,7 +24,8 @@ function expect(cond: unknown, message: string): asserts cond {
 }
 
 export async function mcpChecks(env: McpEnv) {
-  const { admin, origin, step } = env;
+  const { admin, origin, step, email, password } = env;
+  const creds = { email, password };
   const resource = `${origin}/mcp`;
 
   step('mcp: discovery metadata and a 401 that points at it');
@@ -71,7 +74,9 @@ export async function mcpChecks(env: McpEnv) {
   });
   await admin.goto(auth.toString());
   await admin.getByRole('heading', { name: 'Connect an AI app' }).waitFor();
-  await admin.getByRole('button', { name: 'Sign in with a passkey' }).click();
+  await admin.fill('#email', creds.email);
+  await admin.fill('#password', creds.password);
+  await admin.getByRole('button', { name: 'Sign in', exact: true }).click();
   await admin.getByRole('heading', { name: /Allow E2E Agent to use masterPress/ }).waitFor();
   await admin.getByText('Unverified: the name is what the app says it is').waitFor();
   await admin.getByText('127.0.0.1:47811').waitFor();

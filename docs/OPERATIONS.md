@@ -112,21 +112,40 @@ What a restore cannot undo:
 
 - **Media** is not rolled back. Images uploaded after the restore point stay in the bucket, unused.
   Images deleted after it are gone, and pages that show them will have broken images.
-- **Passkeys** registered after the restore point no longer exist. Their owners need a new invite (below).
+- **Passwords and passkeys** set or added after the restore point no longer exist. Their owners need a new invite (below).
 - **IndexNow** pings already sent stay sent. Search engines recrawl and pick up the restored pages.
 
 ## Lost access
 
-Passkeys are the only way to sign in. Someone who loses theirs gets a new invite from the command line:
+People sign in with email and password; a passkey is an optional second way. Someone who forgets their
+password (or loses their passkey) gets a new invite from the command line:
 
 ```bash
 pnpm invite you@example.com --superadmin
 ```
 
 Site members get `--site <handle> --role <role>` instead of `--superadmin`. The link works once and expires
-after 7 days. Using it adds a passkey to the existing account and re-enables it if it was disabled. A
-superadmin invite never removes rights; a site invite sets that site's role to the one in the invite.
-Encourage everyone to register a second passkey (on a phone or a security key) from their profile.
+after 7 days. On the link the person chooses a new password (or creates a passkey instead). For an existing
+account this **replaces the password and signs out every session the account had**, and re-enables the
+account if it was disabled. A superadmin invite never removes rights; a site invite sets that site's role
+to the one in the invite.
+
+### Passwords
+
+- Minimum 12 characters, maximum 200. A few obvious ones (and anything containing the email's name) are refused.
+- Hashes are PBKDF2-SHA256 keyed with a server-side pepper (`PASSWORD_PEPPER` if set, else `SESSION_SECRET`),
+  with a random salt per user. A copy of the database alone cannot be attacked offline.
+  **Rotating `SESSION_SECRET` without `PASSWORD_PEPPER` invalidates every password**; recover with
+  `pnpm invite`. To make that safe, run `wrangler secret put PASSWORD_PEPPER` once (32+ random characters)
+  _before_ the first password is created, and never change it.
+- Iterations default to 20,000: the free plan allows 10 ms of CPU per request and 100,000 (the Workers
+  maximum) costs about 13 ms. On a paid plan set `PASSWORD_ITERATIONS=100000` (a plain variable); each
+  hash is upgraded the next time its owner signs in.
+- Sign-in is limited to 30 attempts per 10 minutes per IP and 10 failures per 15 minutes per account (this
+  also means someone can briefly lock a known address out; the lock lifts itself). One generic error covers
+  unknown email, wrong password and disabled account.
+- Changing a password needs the current one and signs out the other sessions. Every sign-in, password set and
+  change is in the audit log.
 
 ## Connected AI apps
 
@@ -146,11 +165,11 @@ used to call `/mcp`, but revoking is cheap. Rotating `SESSION_SECRET` does not a
 
 ## Secrets
 
-| Secret           | Used for                                                                                    | Set with                            |
-| ---------------- | ------------------------------------------------------------------------------------------- | ----------------------------------- |
-| `SESSION_SECRET` | signing the short-lived passkey challenge and hashing IPs for rate limits and the audit log | `pnpm bootstrap` (automatic)        |
-| `CF_API_TOKEN`   | optional: account-wide numbers on the usage page (Account Analytics: Read)                  | `wrangler secret put CF_API_TOKEN`  |
-| `CF_ACCOUNT_ID`  | optional: goes with `CF_API_TOKEN`                                                          | `wrangler secret put CF_ACCOUNT_ID` |
+| Secret           | Used for                                                                                                                                               | Set with                            |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------- |
+| `SESSION_SECRET` | signing the short-lived passkey challenge, hashing IPs for rate limits and the audit log, and (unless `PASSWORD_PEPPER` is set) keying password hashes | `pnpm bootstrap` (automatic)        |
+| `CF_API_TOKEN`   | optional: account-wide numbers on the usage page (Account Analytics: Read)                                                                             | `wrangler secret put CF_API_TOKEN`  |
+| `CF_ACCOUNT_ID`  | optional: goes with `CF_API_TOKEN`                                                                                                                     | `wrangler secret put CF_ACCOUNT_ID` |
 
 To rotate `SESSION_SECRET`:
 

@@ -52,6 +52,8 @@ export const users = sqliteTable('users', {
     .default('active'),
   createdAt: integer('created_at').notNull(),
   lastLoginAt: integer('last_login_at'),
+  passwordHash: text('password_hash'),
+  passwordChangedAt: integer('password_changed_at'),
 });
 
 export const passkeys = sqliteTable('passkeys', {

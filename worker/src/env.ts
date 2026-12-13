@@ -18,6 +18,13 @@ export interface Env {
 
   /** `wrangler secret put SESSION_SECRET` — HMAC key for signed short-lived cookies (WebAuthn challenges). */
   SESSION_SECRET: string;
+  /**
+   * Optional `wrangler secret put PASSWORD_PEPPER` (32+ chars): keys the password hashes. Defaults to
+   * SESSION_SECRET; set it if you want to rotate SESSION_SECRET without invalidating every password.
+   */
+  PASSWORD_PEPPER?: string;
+  /** PBKDF2 iterations for new password hashes (default 20000: sized for the free plan's 10 ms CPU). */
+  PASSWORD_ITERATIONS?: string;
   /** Optional: analytics (usage page), custom-domain automation, WAF rules. */
   CF_API_TOKEN?: string;
   CF_ACCOUNT_ID?: string;

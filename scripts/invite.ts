@@ -1,5 +1,6 @@
 /**
- * Create a one-time passkey invite (bootstrap, recovery, or adding people from the CLI).
+ * Create a one-time invite (bootstrap, adding people, or recovery: opening the link for an existing
+ * email lets that person choose a new password, which signs out their old sessions).
  *
  *   pnpm invite you@example.com --superadmin            # remote D1
  *   pnpm invite ed@example.com --site demo --role editor
@@ -37,7 +38,7 @@ export function runInvite(argv: string[]) {
     'localhost';
   log.ok(`Invite for ${positional[0]} (expires ${new Date(inv.expires * 1000).toISOString()})`);
   console.log(`\n  ${inviteLink(host, inv.token, local)}\n`);
-  console.log('  Open it on the device that should hold the passkey. It works once.');
+  console.log('  Open it, choose a password. It works once.');
   return inv;
 }
 

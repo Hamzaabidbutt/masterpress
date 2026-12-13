@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Alert, Button, Card, Field, fmtDate, Input, PageHeader, Spinner } from '../components/ui';
 import { del, errorMessage, get } from '../lib/api';
 import { addPasskey } from '../lib/passkeys';
+import { changePassword, MIN_PASSWORD } from '../lib/password';
 import { useLoad, useSession } from '../lib/session';
 
 interface Grant {
@@ -83,9 +84,98 @@ interface Passkey {
   lastUsedAt: number | null;
 }
 
+interface Security {
+  passkeys: Passkey[];
+  password: { set: boolean; changedAt: number | null };
+}
+
+function PasswordCard({
+  hasPassword,
+  changedAt,
+  onDone,
+}: {
+  hasPassword: boolean;
+  changedAt: number | null;
+  onDone: () => void;
+}) {
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [again, setAgain] = useState('');
+  const [msg, setMsg] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const ready = next.length >= MIN_PASSWORD && next === again && (!hasPassword || current !== '');
+  return (
+    <Card title="Password">
+      <form
+        className="space-y-3"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (!ready) return;
+          setBusy(true);
+          setMsg(null);
+          try {
+            await changePassword(hasPassword ? current : undefined, next);
+            setCurrent('');
+            setNext('');
+            setAgain('');
+            setMsg({
+              tone: 'success',
+              text: hasPassword ? 'Password changed. Your other sessions were signed out.' : 'Password set.',
+            });
+            onDone();
+          } catch (err) {
+            setMsg({ tone: 'error', text: errorMessage(err) });
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <p className="text-sm text-zinc-600">
+          {hasPassword
+            ? `Last changed ${fmtDate(changedAt)}.`
+            : 'You sign in with a passkey only. Set a password to also sign in with your email.'}
+        </p>
+        {msg && <Alert tone={msg.tone}>{msg.text}</Alert>}
+        {hasPassword && (
+          <Field label="Current password" id="pw-current">
+            <Input
+              id="pw-current"
+              type="password"
+              autoComplete="current-password"
+              value={current}
+              onChange={(e) => setCurrent(e.target.value)}
+            />
+          </Field>
+        )}
+        <Field label={`New password (at least ${MIN_PASSWORD} characters)`} id="pw-new">
+          <Input
+            id="pw-new"
+            type="password"
+            autoComplete="new-password"
+            value={next}
+            onChange={(e) => setNext(e.target.value)}
+          />
+        </Field>
+        <Field label="Repeat the new password" id="pw-again">
+          <Input
+            id="pw-again"
+            type="password"
+            autoComplete="new-password"
+            value={again}
+            onChange={(e) => setAgain(e.target.value)}
+          />
+        </Field>
+        <Button type="submit" disabled={!ready || busy}>
+          {hasPassword ? 'Change password' : 'Set password'}
+        </Button>
+      </form>
+    </Card>
+  );
+}
+
 export default function Account() {
   const { me } = useSession();
-  const list = useLoad(() => get<{ passkeys: Passkey[] }>('/auth/passkeys'), []);
+  const list = useLoad(() => get<Security>('/auth/passkeys'), []);
   const [nick, setNick] = useState('');
   const [msg, setMsg] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
   return (
@@ -97,7 +187,14 @@ export default function Account() {
             {me?.user.displayName} · {me?.user.email}
           </p>
         </Card>
-        <Card title="Passkeys">
+        {!list.loading && (
+          <PasswordCard
+            hasPassword={!!list.data?.password.set}
+            changedAt={list.data?.password.changedAt ?? null}
+            onDone={list.reload}
+          />
+        )}
+        <Card title="Passkeys (optional)">
           {msg && (
             <div className="mb-3">
               <Alert tone={msg.tone}>{msg.text}</Alert>

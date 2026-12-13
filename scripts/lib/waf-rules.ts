@@ -120,7 +120,7 @@ export function customRules(opts: WafOptions): Rule[] {
 export function rateLimitRule(): Rule {
   return {
     ref: `${REF_PREFIX}r1_ratelimit`,
-    description: 'masterPress R1: >10 req/10 s per IP on search, comments and passkey auth',
+    description: 'masterPress R1: >10 req/10 s per IP on search, comments and sign-in',
     // Free plan: path-only expressions. /xx/search covers localized search pages.
     expression: `(ends_with(${P}, "/search") or starts_with(${P}, "/_mp/comment") or starts_with(${P}, "/api/v1/auth/"))`,
     action: 'block',
