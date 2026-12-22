@@ -4,6 +4,13 @@
  * nothing for it.
  */
 
+import {
+  codeActive,
+  type Discussion,
+  parseDiscussion,
+  parseSiteCode,
+  type SiteCode,
+} from '@masterpress/shared/schemas';
 import { parseSeoSettings, type SeoSettings } from '@masterpress/shared/seo';
 import type { Img, MenuNode, Needs, Part, ThemeData } from '@masterpress/theme-atlas';
 import { ATLAS_CSS } from '@masterpress/theme-atlas/css';
@@ -55,9 +62,20 @@ export interface SiteTheme {
   /** Fallback share image (SEO settings), and the logo as a JSON-LD image. */
   socialImage: LdImage | null;
   logoImage: LdImage | null;
+  code: SiteCode;
+  /** Printed on every page; null when the site runs no scripts of its own. */
+  codeHtml: { head: string; body: string } | null;
+  discussion: Discussion;
 }
 
-export const SETTINGS_KEYS = ['site.identity', 'reading', 'theme.atlas', 'seo'] as const;
+export const SETTINGS_KEYS = [
+  'site.identity',
+  'reading',
+  'theme.atlas',
+  'seo',
+  'code',
+  'discussion',
+] as const;
 
 interface Variant {
   w: number;
@@ -183,6 +201,22 @@ export function maxNeeds(sidebars: Part<SidebarData>[]): Needs {
   return needs;
 }
 
+/** The tags for the site's analytics and ads settings, then its own code. Ids are validated, so safe to print. */
+function siteCodeHtml(c: SiteCode): SiteTheme['codeHtml'] {
+  if (!codeActive(c)) return null;
+  let head = '';
+  let body = '';
+  if (c.gtm) {
+    head += `<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],j=d.createElement(s);j.async=true;j.src='https://www.googletagmanager.com/gtm.js?id='+i;f.parentNode.insertBefore(j,f)})(window,document,'script','dataLayer','${c.gtm}')</script>`;
+    body += `<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=${c.gtm}" height="0" width="0" hidden></iframe></noscript>`;
+  }
+  if (c.ga4)
+    head += `<script async src="https://www.googletagmanager.com/gtag/js?id=${c.ga4}"></script><script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments)}gtag('js',new Date());gtag('config','${c.ga4}')</script>`;
+  if (c.adsense)
+    head += `<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${c.adsense}" crossorigin="anonymous"></script>`;
+  return { head: head + c.head, body: body + c.body };
+}
+
 const themeCache = new IsolateCache<SiteTheme>(10 * 60_000, 200);
 
 export function clearThemeCache() {
@@ -275,8 +309,12 @@ export async function loadSiteTheme(
     hooks,
     menus: buildMenus((menusR?.results ?? []) as unknown as MenuRow[]),
   };
+  const code = parseSiteCode(settings.get('code'));
   const out: SiteTheme = {
     gen,
+    code,
+    codeHtml: siteCodeHtml(code),
+    discussion: parseDiscussion(settings.get('discussion')),
     theme,
     reading: reading.success ? reading.data : Reading.parse({}),
     types: ((typesR?.results ?? []) as Array<Record<string, unknown>>).map((t) => ({

@@ -19,7 +19,7 @@ import { Meter, meterEnv, RENDER_COST } from './cron/budget';
 import type { Env, FanoutMessage } from './env';
 import { securityHeaders } from './public/http';
 import { renderPostToStore } from './public/invalidate';
-import { devMediaResponse, servePublic } from './public/pipeline';
+import { devMediaResponse, servePublic, themeCssFallback } from './public/pipeline';
 
 /**
  * Starts ICU in global scope. The first use of any Intl API in an isolate costs ~10 ms of CPU (ICU data
@@ -28,6 +28,7 @@ import { devMediaResponse, servePublic } from './public/pipeline';
  * (tests/perf/render-cpu.bench.ts measures both.)
  */
 new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeZone: 'UTC' }).format(0);
+new Intl.DisplayNames(['en'], { type: 'language' }).of('es');
 
 /**
  * Hono compiles its route matcher on the first match (~5 ms for the admin's ~150 routes). Do it at
@@ -42,6 +43,10 @@ export default {
     if (url.pathname.startsWith('/_mp/media/')) {
       // Local development only (MEDIA_HOST *.localhost): media through the Worker on any host.
       return devMediaResponse(env, url.pathname);
+    }
+    if (url.pathname.startsWith('/_mp/t/')) {
+      const css = await themeCssFallback(env, url);
+      if (css) return css;
     }
     if (host && host === normalizeHost(env.ADMIN_HOST)) {
       return adminApp.fetch(request, env, ctx);

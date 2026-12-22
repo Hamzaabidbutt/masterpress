@@ -14,7 +14,6 @@
 import { ContentError, walkContent } from '@masterpress/shared/blocks';
 import { buildPostPath, isReservedPath, termPath } from '@masterpress/shared/content';
 import { oldPath, sourceKey } from '@masterpress/shared/import';
-import { MAX_ORIGINAL_BYTES } from '@masterpress/shared/media';
 import { MAX_BODY_BYTES } from '@masterpress/shared/publish';
 import { SeoInput } from '@masterpress/shared/schemas';
 import { slugify } from '@masterpress/shared/util';
@@ -28,8 +27,8 @@ import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod';
-import { blockedHost } from '../core/links';
 import { batchWithBump } from '../core/publish-versions';
+import { fetchRemoteFile } from '../core/remote-file';
 import { appearanceDal } from '../db/dal/appearance';
 import { type PostRowInput, postsDal } from '../db/dal/posts';
 import { mediaBase } from '../lib/media-url';
@@ -205,68 +204,22 @@ importRoutes.post('/imports', async (c) => {
 
 // ── media proxy: the old site's files, fetched server-side (browsers block cross-origin reads) ──
 
-const PROXY_MAX_HOPS = 4;
-
 importRoutes.get('/imports/fetch', requireCap('media.upload'), async (c) => {
-  let url: URL;
-  try {
-    url = new URL(c.req.query('url') ?? '');
-  } catch {
-    throw bad('Invalid URL');
-  }
-  for (let hop = 0; ; hop++) {
-    if (
-      !/^https?:$/.test(url.protocol) ||
-      url.username ||
-      url.password ||
-      (url.port && url.port !== '80' && url.port !== '443') ||
-      blockedHost(url.href)
-    )
-      throw bad('That address cannot be fetched');
-    const res = await fetch(url.href, {
-      redirect: 'manual',
-      headers: { 'user-agent': IMPORT_UA, accept: 'image/*,video/*,audio/*,application/pdf;q=0.9,*/*;q=0.1' },
-      signal: AbortSignal.timeout(30_000),
-    });
-    const location = res.headers.get('location');
-    if (res.status >= 300 && res.status < 400 && location) {
-      await res.body?.cancel();
-      if (hop >= PROXY_MAX_HOPS) throw bad('Too many redirects', 502);
-      url = new URL(location, url);
-      continue;
-    }
-    if (!res.ok || !res.body) {
-      await res.body?.cancel();
-      throw bad(`The old site answered ${res.status}`, 502);
-    }
-    if (Number(res.headers.get('content-length') ?? 0) > MAX_ORIGINAL_BYTES) {
-      await res.body.cancel();
-      throw bad('File is larger than 20 MB', 413);
-    }
-    const type = (res.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
-    // SVG can carry script: it goes through as bytes, and the upload's own sniffing decides.
-    const safeType =
-      /^(?:image|video|audio)\/[\w.+-]+$|^application\/pdf$/.test(type) && !type.includes('svg')
-        ? type
-        : 'application/octet-stream';
-    // Content-Length can be absent or wrong: the cap holds while streaming too.
-    let seen = 0;
-    const cap = new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, ctl) {
-        seen += chunk.byteLength;
-        if (seen > MAX_ORIGINAL_BYTES) ctl.error(new Error('File is larger than 20 MB'));
-        else ctl.enqueue(chunk);
-      },
-    });
-    return new Response(res.body.pipeThrough(cap), {
-      headers: {
-        'content-type': safeType,
-        'cache-control': 'no-store',
-        'content-disposition': 'attachment',
-        'x-content-type-options': 'nosniff',
-      },
-    });
-  }
+  const res = await fetchRemoteFile(c.req.query('url') ?? '', IMPORT_UA);
+  const type = (res.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
+  // SVG can carry script: it goes through as bytes, and the upload's own sniffing decides.
+  const safeType =
+    /^(?:image|video|audio)\/[\w.+-]+$|^application\/pdf$/.test(type) && !type.includes('svg')
+      ? type
+      : 'application/octet-stream';
+  return new Response(res.body, {
+    headers: {
+      'content-type': safeType,
+      'cache-control': 'no-store',
+      'content-disposition': 'attachment',
+      'x-content-type-options': 'nosniff',
+    },
+  });
 });
 
 // ── terms ───────────────────────────────────────────────────────────────────────────────

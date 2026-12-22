@@ -72,6 +72,8 @@ export interface SinglePost extends PostCard {
   ancestors: Array<{ title: string; url: string }>;
   /** Per-post layout overrides (post meta `_mp_layout`). */
   overrides: PostOverrides;
+  /** Present when the site shows comments and this post has some, or accepts new ones. */
+  comments?: { open: boolean; total: number; list: CommentView[] };
 }
 
 export interface PostOverrides {
@@ -91,6 +93,17 @@ export interface Paging {
   base: string;
   /** Query-string paging instead (search): page N is `${base}?${query}&page=N`. */
   query?: string;
+}
+
+export interface CommentView {
+  id: number;
+  author: string;
+  url: string | null;
+  /** Written by someone who works on the site. */
+  staff: boolean;
+  text: string;
+  createdAt: number;
+  replies: CommentView[];
 }
 
 export interface SearchFilter {
@@ -191,6 +204,8 @@ export interface RenderInput {
   inlineCss: string;
   /** Inline speculation-rules JSON or null. */
   speculation: string | null;
+  /** The site's own code (analytics, ads), printed as is. */
+  code?: { head: string; body: string } | null;
 }
 
 export interface HeadInfo {
@@ -212,6 +227,10 @@ export interface HeadInfo {
   jsonLd?: string | null;
   /** Language of this page when it differs from the site's (translations). */
   lang?: string | null;
+  /** Right-to-left script. */
+  rtl?: boolean;
+  /** This page in other languages, itself included, for the header's language switcher. */
+  languages?: Array<{ lang: string; label: string; href: string; current: boolean }>;
 }
 
 export interface OpenGraph {

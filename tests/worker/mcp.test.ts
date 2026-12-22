@@ -113,7 +113,7 @@ describe('transport', () => {
     const res = await worker('/mcp', { method: 'POST', body: '{}' });
     expect(res.status).toBe(401);
     expect(res.headers.get('www-authenticate')).toBe(
-      'Bearer resource_metadata="https://admin.test/.well-known/oauth-protected-resource/mcp", scope="content:read content:write"',
+      'Bearer resource_metadata="https://admin.test/.well-known/oauth-protected-resource/mcp", scope="content:read content:write site:manage"',
     );
     const bad = await modern(`mp_at_${'x'.repeat(43)}`, 'tools/list');
     expect(bad.status).toBe(401);
@@ -505,9 +505,11 @@ describe('markdown', () => {
         { type: 'paragraph', content: [{ type: 'text', text: 'a*b_c' }] },
       ],
     });
-    expect(md).toContain('> [!WARNING]\n> Careful');
-    expect(md).toContain('[Go](https://x.example)');
-    expect(md).toContain('**Why?**\n\nBecause');
+    // Blocks Markdown has no syntax for come out as HTML, so writing the text back keeps them.
+    expect(md).toContain('mp-callout--warning');
+    expect(md).toContain('Careful');
+    const again = contentFromInput('markdown', md).doc as { content: Array<{ type: string }> };
+    expect(again.content.map((n) => n.type)).toEqual(['callout', 'button', 'faq', 'paragraph']);
     expect(md).toContain('a\\*b\\_c');
   });
 });

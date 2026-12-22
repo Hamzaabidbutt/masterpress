@@ -30,9 +30,9 @@ const REVISIONS_KEPT = 25;
 /** Statuses that reserve a URL path (only `published` is served publicly). */
 const PATHED = new Set(['published', 'scheduled', 'private']);
 
-const posts = (c: Ctx) => postsDal(contentDb(c), c.get('site').id);
+export const posts = (c: Ctx) => postsDal(contentDb(c), c.get('site').id);
 const model = (c: Ctx) => modelDal(contentDb(c), c.get('site').id);
-const num = (v: string | undefined) => {
+export const num = (v: string | undefined) => {
   const n = Number(v);
   if (!Number.isSafeInteger(n) || n <= 0) throw new HTTPException(404, { message: 'Not found' });
   return n;
@@ -45,13 +45,13 @@ function canRead(actor: Actor, post: { authorId: number }) {
 }
 
 /** Loads a post the actor may see; 404 otherwise (ids of invisible posts are not confirmed). */
-async function visiblePost(c: Ctx, id: number): Promise<PostRecord> {
+export async function visiblePost(c: Ctx, id: number): Promise<PostRecord> {
   const post = await posts(c).get(id);
   if (!post || !canRead(c.get('actor'), post)) throw bad('Post not found', 404);
   return post;
 }
 
-async function commit(c: Ctx, statements: D1PreparedStatement[], bump: BumpOpts | null) {
+export async function commit(c: Ctx, statements: D1PreparedStatement[], bump: BumpOpts | null) {
   try {
     return await batchWithBump(
       c.get('cdb'),
@@ -72,7 +72,7 @@ async function commit(c: Ctx, statements: D1PreparedStatement[], bump: BumpOpts 
   }
 }
 
-async function siteHosts(c: Ctx): Promise<string[]> {
+export async function siteHosts(c: Ctx): Promise<string[]> {
   const { results } = await c
     .get('cdb')
     .prepare('SELECT hostname FROM domains WHERE site_id = ?')
@@ -122,7 +122,7 @@ async function authorStatement(c: Ctx, userId: number, now: number): Promise<D1P
     .bind(siteId, userId, slug, name, now);
 }
 
-async function isMember(c: Ctx, userId: number) {
+export async function isMember(c: Ctx, userId: number) {
   return !!(await c
     .get('cdb')
     .prepare('SELECT 1 AS x FROM memberships WHERE site_id = ? AND user_id = ?')
@@ -140,7 +140,7 @@ function walkOptions(actor: Actor, hosts: string[], featured: boolean) {
   };
 }
 
-function prepare(bodyText: string, actor: Actor, hosts: string[]): PreparedSave {
+export function prepare(bodyText: string, actor: Actor, hosts: string[]): PreparedSave {
   let featured = false;
   try {
     featured = /"featuredMediaId"\s*:\s*\d/.test(bodyText);
@@ -170,7 +170,11 @@ interface SaveOutcome {
  * `existing` is null for a create. PUT is a full save of the envelope: nullable optional fields that are
  * absent keep their stored value; `meta` and `seo` are only replaced when present.
  */
-async function savePost(c: Ctx, prepared: PreparedSave, existing: PostRecord | null): Promise<SaveOutcome> {
+export async function savePost(
+  c: Ctx,
+  prepared: PreparedSave,
+  existing: PostRecord | null,
+): Promise<SaveOutcome> {
   const site = c.get('site');
   const actor = c.get('actor');
   const userId = c.get('user')!.userId;
@@ -356,7 +360,8 @@ async function savePost(c: Ctx, prepared: PreparedSave, existing: PostRecord | n
     template,
     locale,
     translationGroup,
-    commentStatus: input.commentStatus,
+    // New posts take comments (when the site has them on), pages do not: like WordPress.
+    commentStatus: input.commentStatus ?? existing?.commentStatus ?? (type === 'post' ? 'open' : 'closed'),
     publishedAt,
     scheduledFor,
   } as const;
@@ -449,7 +454,8 @@ async function savePost(c: Ctx, prepared: PreparedSave, existing: PostRecord | n
   const saved = results[rowIndex]?.results[0] as SaveOutcome['post'] | undefined;
   if (!saved) throw bad('Post not found', 404);
   if (wasPublic || isPublic) {
-    await dropStored(c.env, site.id, [wasPublic ? oldPath : null, isPublic ? saved.path : null]);
+    // "/" too: this may be the page shown there.
+    await dropStored(c.env, site.id, [wasPublic ? oldPath : null, isPublic ? saved.path : null, '/']);
     if (isPublic) c.executionCtx.waitUntil(enqueueRender(c.env, contentDb(c), site.id, saved.id, now));
   }
 
@@ -757,7 +763,7 @@ postRoutes.post('/posts/:id/trash', async (c) => {
     stmts,
     wasPublic ? { scopes: scopesForPostChange(post.type, termIds, []), generation: inMenu } : null,
   );
-  if (wasPublic) await dropStored(c.env, c.get('site').id, [post.path]);
+  if (wasPublic) await dropStored(c.env, c.get('site').id, [post.path, '/']);
   await audit(c, {
     siteId: c.get('site').id,
     action: 'post.trash',

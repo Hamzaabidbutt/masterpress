@@ -10,12 +10,14 @@
 import { can } from '@masterpress/shared/auth';
 import {
   formatMime,
+  imageSize,
   isSiteKey,
   MAX_ORIGINAL_BYTES,
   MAX_UPLOAD_BYTES,
   mediaBaseName,
   mediaPrefix,
   originalKey,
+  type Sniffed,
   sniff,
   VARIANT_FORMATS,
   type VariantFormat,
@@ -25,6 +27,7 @@ import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import * as z from 'zod';
 import { type BumpOpts, batchWithBump } from '../core/publish-versions';
+import { fetchRemoteFile } from '../core/remote-file';
 import { scopesForPostChange } from '../core/versions';
 import { type MediaRecord, mediaDal } from '../db/dal/media';
 import { mediaBase } from '../lib/media-url';
@@ -43,6 +46,8 @@ const idParam = (c: Ctx) => {
   return n;
 };
 
+/** Largest file accepted inside a JSON body. */
+const MAX_INLINE_BYTES = 4 * 1024 * 1024;
 const IMMUTABLE = 'public, max-age=31536000, immutable';
 
 const Text = (max: number) => z.string().trim().max(max).optional();
@@ -104,6 +109,138 @@ function mayModify(c: Ctx, r: MediaRecord) {
   return can(actor, 'media.edit_others') || (r.uploadedBy === actor.userId && can(actor, 'media.upload'));
 }
 
+interface MediaTexts {
+  filename: string;
+  alt?: string;
+  caption?: string;
+  title?: string;
+  credit?: string;
+  lqip?: string;
+}
+interface Put {
+  key: string;
+  body: Blob | Uint8Array;
+  mime: string;
+}
+
+/** R2 first, then the row: a failed insert leaves no row pointing at missing objects. */
+async function store(
+  c: Ctx,
+  meta: MediaTexts,
+  type: Sniffed,
+  size: { width: number | null; height: number | null },
+  puts: Put[],
+  variants: MediaRecord['variants'],
+): Promise<MediaRecord> {
+  const siteId = c.get('site').id;
+  const total = puts.reduce((n, p) => n + (p.body instanceof Blob ? p.body.size : p.body.byteLength), 0);
+  await Promise.all(
+    puts.map((p) =>
+      c.env.MEDIA.put(p.key, p.body, {
+        httpMetadata: { contentType: p.mime, cacheControl: IMMUTABLE },
+        customMetadata: { site: String(siteId) },
+      }),
+    ),
+  );
+  let record: MediaRecord;
+  try {
+    record = await media(c).insert(
+      {
+        storageKey: puts[0]!.key,
+        filename: meta.filename,
+        mime: type.mime,
+        kind: type.kind,
+        width: size.width,
+        height: size.height,
+        bytes: total,
+        variants,
+        lqip: meta.lqip ?? null,
+        alt: meta.alt || null,
+        caption: meta.caption || null,
+        title: meta.title || null,
+        credit: meta.credit || null,
+        uploadedBy: c.get('actor').userId,
+      },
+      clock.now(),
+    );
+  } catch (e) {
+    c.executionCtx.waitUntil(c.env.MEDIA.delete(puts.map((p) => p.key)));
+    throw e;
+  }
+  await audit(c, {
+    siteId,
+    action: 'media.upload',
+    entityType: 'media',
+    entityId: record.id,
+    meta: { filename: meta.filename, bytes: total },
+  });
+  return record;
+}
+
+const RemoteInput = z
+  .object({
+    /** Where to copy the file from… */
+    url: z.url().max(2048).optional(),
+    /** …or the file itself, base64 (a data: URI works too). */
+    data: z
+      .string()
+      .max(MAX_INLINE_BYTES * 1.4)
+      .optional(),
+    filename: z.string().trim().min(1).max(200).optional(),
+    alt: Text(500),
+    caption: Text(2000),
+    title: Text(300),
+    credit: Text(300),
+  })
+  .refine((v) => !!v.url !== !!v.data, 'Send either url or data');
+
+/**
+ * Adds a file from a link or from base64 (AI apps, "insert from URL"). The browser is not involved, so
+ * there are no smaller copies: the original is used at its own size.
+ */
+mediaRoutes.post('/media/remote', requireCap('media.upload'), async (c) => {
+  const input = await readJson(c, RemoteInput, MAX_INLINE_BYTES * 1.5);
+  let bytes: Uint8Array;
+  let name = input.filename;
+  if (input.url) {
+    const res = await fetchRemoteFile(input.url, 'masterPress-Media/1.0');
+    try {
+      bytes = new Uint8Array(await res.arrayBuffer());
+    } catch {
+      throw bad('File is larger than 20 MB', 413);
+    }
+    if (!name) {
+      const last = new URL(input.url).pathname.split('/').pop() ?? '';
+      try {
+        name = decodeURIComponent(last).slice(0, 200);
+      } catch {
+        name = last.slice(0, 200);
+      }
+    }
+  } else {
+    const b64 = input.data!.replace(/^data:[^,]*,/, '');
+    if (!/^[A-Za-z0-9+/\s]+=*\s*$/.test(b64)) throw bad('data must be base64');
+    bytes = new Uint8Array(Buffer.from(b64, 'base64'));
+    if (bytes.byteLength > MAX_INLINE_BYTES) throw bad('Send files over 4 MB by url instead', 413);
+  }
+  const type = sniff(bytes.subarray(0, 16));
+  if (!type)
+    throw bad('Unsupported file type. Use JPG, PNG, GIF, WebP, AVIF, MP4, WebM, MP3, OGG, WAV or PDF', 415);
+  const size = type.kind === 'image' ? imageSize(bytes) : null;
+  const filename = name || `file.${type.ext}`;
+  const prefix = mediaPrefix(c.get('site').id, new Date(clock.now() * 1000), randomHex(8));
+  const key = originalKey(prefix, mediaBaseName(filename), type.ext);
+  const record = await store(
+    c,
+    { ...input, filename },
+    type,
+    { width: size?.width ?? null, height: size?.height ?? null },
+    [{ key, body: bytes, mime: type.mime }],
+    [],
+  );
+  return c.json({ media: present(c, record) }, 201);
+});
+
 mediaRoutes.post('/media', requireCap('media.upload'), async (c) => {
   const len = Number(c.req.header('content-length') ?? Number.NaN);
   if (!Number.isFinite(len)) throw bad('Content-Length required', 411);
@@ -134,13 +271,12 @@ mediaRoutes.post('/media', requireCap('media.upload'), async (c) => {
   if (meta.variants.length && type.kind !== 'image') throw bad('Only images can have variants');
 
   const siteId = c.get('site').id;
-  const now = clock.now();
-  const prefix = mediaPrefix(siteId, new Date(now * 1000), randomHex(8));
+  const prefix = mediaPrefix(siteId, new Date(clock.now() * 1000), randomHex(8));
   const base = mediaBaseName(meta.filename);
   const key = originalKey(prefix, base, type.ext);
 
   const variants: Array<{ w: number; h: number | null; fmt: VariantFormat; key: string; bytes: number }> = [];
-  const puts: Array<{ key: string; body: Blob; mime: string }> = [{ key, body: original, mime: type.mime }];
+  const puts: Put[] = [{ key, body: original, mime: type.mime }];
   const seen = new Set<string>();
   for (const v of meta.variants) {
     const part = form.get(v.part);
@@ -153,49 +289,14 @@ mediaRoutes.post('/media', requireCap('media.upload'), async (c) => {
     variants.push({ w: v.w, h: v.h ?? null, fmt: v.fmt, key: vk, bytes: part.size });
     puts.push({ key: vk, body: part, mime: s.mime });
   }
-  const total = puts.reduce((n, p) => n + p.body.size, 0);
-
-  // R2 first, then the row: a failed insert leaves no row pointing at missing objects.
-  await Promise.all(
-    puts.map((p) =>
-      c.env.MEDIA.put(p.key, p.body, {
-        httpMetadata: { contentType: p.mime, cacheControl: IMMUTABLE },
-        customMetadata: { site: String(siteId) },
-      }),
-    ),
+  const record = await store(
+    c,
+    meta,
+    type,
+    { width: meta.width ?? null, height: meta.height ?? null },
+    puts,
+    variants,
   );
-  let record: MediaRecord;
-  try {
-    record = await media(c).insert(
-      {
-        storageKey: key,
-        filename: meta.filename,
-        mime: type.mime,
-        kind: type.kind,
-        width: meta.width ?? null,
-        height: meta.height ?? null,
-        bytes: total,
-        variants,
-        lqip: meta.lqip ?? null,
-        alt: meta.alt || null,
-        caption: meta.caption || null,
-        title: meta.title || null,
-        credit: meta.credit || null,
-        uploadedBy: c.get('actor').userId,
-      },
-      now,
-    );
-  } catch (e) {
-    c.executionCtx.waitUntil(c.env.MEDIA.delete(puts.map((p) => p.key)));
-    throw e;
-  }
-  await audit(c, {
-    siteId,
-    action: 'media.upload',
-    entityType: 'media',
-    entityId: record.id,
-    meta: { filename: meta.filename, bytes: total },
-  });
   return c.json({ media: present(c, record) }, 201);
 });
 

@@ -8,11 +8,13 @@
  *  - core shortcodes: [caption], [gallery], [embed], [video], [audio]; others are left as text and reported;
  *  - oEmbed lines (a YouTube/Vimeo URL alone in a paragraph) become video embeds.
  *
- * Output uses only node and mark types the editor offers (paragraph, heading 2–4, lists, blockquote,
- * code block, rule, hard break, image, table, embed; bold/italic/underline/strike/code/sub/sup/highlight/link),
- * so an imported post opens in the editor unchanged. Layout (columns, groups, covers) is flattened.
+ * Output uses only node and mark types the editor offers, so an imported post opens in the editor
+ * unchanged. WordPress layout (columns, groups, covers) is flattened, because its classes belong to the old
+ * theme. Plain HTML (`source: 'html'`) keeps its structure: section/article/div with a class or id,
+ * <details>, class names, alignment, links around images and blocks, and our own blocks as they render.
  * Pure and DOM-free: runs in a Web Worker, Node and the Workers runtime alike.
  */
+import { cleanClass, ID_RE } from '../blocks/walker';
 import { parseVideoUrl, sanitizeUrl } from '../util/html';
 
 // ── HTML entities ──
@@ -341,6 +343,7 @@ const VOID = new Set([
   'wbr',
 ]);
 const RAW_TEXT = new Set([
+  'mp-html',
   'script',
   'style',
   'textarea',
@@ -461,7 +464,8 @@ function parseHtml(src: string): HEl {
     if (RAW_TEXT.has(tag)) {
       const e = src.toLowerCase().indexOf(`</${tag}`, i);
       const body = src.slice(i, e === -1 ? n : e);
-      if (tag === 'textarea' || tag === 'title') el.children.push(decodeHtmlEntities(body));
+      if (tag === 'mp-html') el.children.push(body.trim());
+      else if (tag === 'textarea' || tag === 'title') el.children.push(decodeHtmlEntities(body));
       i = e === -1 ? n : src.indexOf('>', e) + 1 || n;
       continue;
     }
@@ -517,6 +521,7 @@ export interface ConvertResult {
 }
 
 const BLOCK_TAGS = new Set([
+  'mp-html',
   'p',
   'h1',
   'h2',
@@ -637,6 +642,131 @@ class Converter {
     this.warnings[k] = (this.warnings[k] ?? 0) + 1;
   }
 
+  /**
+   * The link around the blocks being converted (<a><h3>…</h3><img></a>). Documents have no block-level
+   * links, so it moves onto the text and images inside instead of being lost.
+   */
+  private link: PMMark | null = null;
+  private baseMarks(): PMMark[] {
+    return this.link ? [this.link] : [];
+  }
+  private within<T>(marks: PMMark[], fn: () => T): T {
+    const before = this.link;
+    this.link = marks.find((m) => m.type === 'link') ?? null;
+    try {
+      return fn();
+    } finally {
+      this.link = before;
+    }
+  }
+  private get plain() {
+    return this.o.source === 'html';
+  }
+
+  /** `class`, `id` and text alignment, for sources whose author wrote them (not old WordPress themes). */
+  private attrsOf(el: HEl, own?: RegExp): Record<string, unknown> {
+    if (!this.plain) return {};
+    const out: Record<string, unknown> = {};
+    const names = cleanClass(el.attrs.class).split(' ').filter(Boolean);
+    const align =
+      /(?:^|;)\s*text-align\s*:\s*(left|center|right|justify)\b/i.exec(el.attrs.style ?? '')?.[1] ??
+      el.attrs.align ??
+      names.map((c) => /^mp-ta-(\w+)$/.exec(c)?.[1]).find(Boolean);
+    if (align && /^(left|center|right|justify)$/i.test(align)) out.align = align.toLowerCase();
+    if ((el.attrs.style ?? '').replace(/text-align\s*:[^;]*;?/i, '').trim()) this.warn('style-attribute');
+    const cls = names.filter((c) => !/^mp-ta-/.test(c) && !own?.test(c)).join(' ');
+    if (cls) out.class = cls;
+    if (ID_RE.test(el.attrs.id ?? '')) out.id = el.attrs.id;
+    return out;
+  }
+
+  /** Our own blocks, written as the HTML they render to (what `get_post` hands out as HTML or Markdown). */
+  private known(el: HEl): PMNode[] | null {
+    const cls = el.attrs.class ?? '';
+    if (el.attrs['data-mp-block'] !== undefined) {
+      const ref = Number(el.attrs['data-mp-block']);
+      return Number.isInteger(ref) && ref > 0 ? [{ type: 'reusableBlock', attrs: { ref } }] : [];
+    }
+    if (!cls.includes('mp-')) return null;
+    const has = (c: string) => cls.split(/\s+/).includes(c);
+    const num = (re: RegExp, d: number) => Number(re.exec(cls)?.[1] ?? d);
+    const kids = (e: HEl) => e.children.filter((c): c is HEl => typeof c !== 'string');
+    if (has('mp-cols')) {
+      const cols = kids(el).map((c) => ({
+        type: 'column',
+        ...withAttrs(this.attrsOf(c, /^mp-col$/)),
+        content: orEmpty(this.blocks(c.children)),
+      }));
+      if (cols.length < 2) return cols[0]?.content ?? [];
+      const count = Math.min(4, Math.max(2, num(/\bmp-cols--(\d)/, cols.length)));
+      return [{ type: 'columns', attrs: { ...this.attrsOf(el, /^mp-cols/), count }, content: cols }];
+    }
+    if (has('mp-callout')) {
+      const variant = /\bmp-callout--(info|note|success|warning|danger)\b/.exec(cls)?.[1] ?? 'info';
+      return [{ type: 'callout', attrs: { variant }, content: orEmpty(this.blocks(el.children)) }];
+    }
+    if (has('mp-faq')) {
+      const items = kids(el)
+        .filter((c) => c.tag === 'details')
+        .map((d) => {
+          const { summary, body } = this.disclosure(d);
+          return { type: 'faqItem', attrs: { question: summary }, content: orEmpty(body) };
+        })
+        .filter((i) => i.attrs.question);
+      return items.length ? [{ type: 'faq', content: items }] : [];
+    }
+    if (has('mp-toc')) return [{ type: 'toc' }];
+    if (has('mp-spacer'))
+      return [{ type: 'spacer', attrs: { size: /\bmp-spacer--(s|m|l|xl)\b/.exec(cls)?.[1] ?? 'm' } }];
+    if (has('mp-gallery')) {
+      const images = this.blocks(el.children).filter((b) => b.type === 'image');
+      return images.length
+        ? [{ type: 'gallery', attrs: { columns: num(/\bmp-gallery--(\d)/, 3) }, content: images }]
+        : [];
+    }
+    if (has('mp-embed')) {
+      const a = kids(el).find((c) => c.tag === 'a');
+      const v = a?.attrs.href ? parseVideoUrl(a.attrs.href) : null;
+      if (v) {
+        const title = textContent(el).trim().slice(0, 300);
+        return [{ type: 'embed', attrs: { provider: v.provider, id: v.id, title } }];
+      }
+    }
+    return null;
+  }
+
+  /** <details>: its summary as text, and the rest as blocks. */
+  private disclosure(el: HEl): { summary: string; body: PMNode[] } {
+    const s = el.children.find((c): c is HEl => typeof c !== 'string' && c.tag === 'summary');
+    return {
+      summary: s ? textContent(s).replace(WS, ' ').trim().slice(0, 500) : '',
+      body: this.blocks(el.children.filter((c) => c !== s)),
+    };
+  }
+
+  /** A paragraph that is only a styled link is a button. */
+  private button(el: HEl): PMNode | null {
+    const kids = el.children.filter((c) => typeof c !== 'string' || c.trim());
+    const a = kids[0];
+    if (kids.length !== 1 || !a || typeof a === 'string' || a.tag !== 'a') return null;
+    const cls = a.attrs.class ?? '';
+    if (!/(?:^|\s)(?:mp-button|wp-block-button__link)(?:\s|$)/.test(cls)) return null;
+    const href = this.href(a.attrs.href);
+    const label = textContent(a).replace(WS, ' ').trim().slice(0, 200);
+    if (!href || !label) return null;
+    const variant = /\bmp-button--(secondary|outline)\b/.exec(cls)?.[1] ?? 'primary';
+    return {
+      type: 'button',
+      attrs: {
+        ...this.attrsOf(el, /^(mp-button-wrap|wp-block-button.*)$/),
+        href,
+        label,
+        variant,
+        ...(a.attrs.target === '_blank' ? { target: '_blank' } : {}),
+      },
+    };
+  }
+
   /** Block-level content of a list of nodes; runs of inline content become paragraphs. */
   blocks(nodes: HNode[]): PMNode[] {
     const out: PMNode[] = [];
@@ -649,7 +779,7 @@ class Converter {
       if (typeof nd !== 'string' && BLOCK_TAGS.has(nd.tag)) {
         flush();
         out.push(...this.block(nd));
-      } else this.inline(nd, [], run);
+      } else this.inline(nd, this.baseMarks(), run);
     }
     flush();
     return out;
@@ -658,26 +788,39 @@ class Converter {
   private block(el: HEl): PMNode[] {
     const t = el.tag;
     if (DROP.has(t)) {
-      if (t === 'script') this.warn('script');
+      if (t === 'script' || (t === 'style' && this.plain)) this.warn(t);
       return [];
     }
+    if (t === 'mp-html') {
+      const raw = textContent(el);
+      return raw ? [{ type: 'html', attrs: { html: raw } }] : [];
+    }
+    if (t === 'button') return this.blocks(el.children);
     if (FORM.has(t)) {
       this.warn('form');
       return [];
     }
+    const known = this.known(el);
+    if (known) return known;
     switch (t) {
-      case 'p':
-        return this.textblock({ type: 'paragraph' }, this.inlineOf(el.children));
+      case 'p': {
+        const button = this.button(el);
+        if (button) return [button];
+        return this.textblock(
+          { type: 'paragraph', ...withAttrs(this.attrsOf(el)) },
+          this.inlineOf(el.children),
+        );
+      }
       case 'h1':
       case 'h2':
       case 'h3':
       case 'h4':
       case 'h5':
       case 'h6': {
-        const level = Math.min(4, Math.max(2, Number(t[1])));
-        const id = /^[A-Za-z][\w-]{0,99}$/.test(el.attrs.id ?? '') ? el.attrs.id : undefined;
+        const level = Math.min(this.plain ? 6 : 4, Math.max(2, Number(t[1])));
+        const id = ID_RE.test(el.attrs.id ?? '') ? { id: el.attrs.id } : {};
         return this.textblock(
-          { type: 'heading', attrs: id ? { level, id } : { level } },
+          { type: 'heading', attrs: { level, ...id, ...this.attrsOf(el) } },
           this.inlineOf(el.children),
         );
       }
@@ -696,7 +839,8 @@ class Converter {
           : this.blocks(el.children);
       case 'blockquote': {
         const content = this.blocks(el.children);
-        return content.length ? [{ type: 'blockquote', content }] : [];
+        const { id: _id, ...attrs } = this.attrsOf(el);
+        return content.length ? [{ type: 'blockquote', ...withAttrs(attrs), content }] : [];
       }
       case 'pre':
         return this.pre(el);
@@ -719,15 +863,61 @@ class Converter {
       case 'object':
       case 'embed':
         return this.media(el);
+      case 'details': {
+        const { summary, body } = this.disclosure(el);
+        if (!summary && !body.length) return [];
+        return [
+          {
+            type: 'details',
+            attrs: {
+              ...this.attrsOf(el, /^mp-details$/),
+              summary: summary || 'Details',
+              open: el.attrs.open !== undefined,
+            },
+            content: orEmpty(body),
+          },
+        ];
+      }
       case 'div':
         if (el.attrs['data-mp-gallery'] !== undefined) return this.gallery(el);
-        return this.blocks(el.children);
+        if (/(?:^|\s)mp-(?:details__body|faq__answer)(?:\s|$)/.test(el.attrs.class ?? ''))
+          return this.blocks(el.children);
+        return this.section(el);
+      case 'section':
+      case 'article':
+      case 'aside':
+      case 'header':
+      case 'footer':
+      case 'nav':
+      case 'main':
+        return this.section(el);
       default:
         return this.blocks(el.children);
     }
   }
 
-  private inlineOf(nodes: HNode[], marks: PMMark[] = []): Inline[] {
+  /**
+   * Layout wrappers. Plain HTML keeps them, with their class and id, so theme CSS still applies; a bare
+   * <div> means nothing and is unwrapped. WordPress content is unwrapped: its classes belong to old themes.
+   */
+  private section(el: HEl): PMNode[] {
+    const content = this.blocks(el.children);
+    if (!this.plain) return content;
+    const attrs = this.attrsOf(el, /^mp-sec--/);
+    const cls = el.attrs.class ?? '';
+    const tone = /\bmp-sec--(subtle|accent|dark|outline)\b/.exec(cls)?.[1];
+    const pad = /\bmp-sec--pad-(s|m|l)\b/.exec(cls)?.[1];
+    if (tone) attrs.tone = tone;
+    if (pad) attrs.pad = pad;
+    if (el.tag === 'div' && !Object.keys(attrs).length) return content;
+    // An empty element with a class or id is a hook for CSS or an anchor: keep it.
+    if (!content.length && !Object.keys(attrs).length) return [];
+    const tag = el.tag === 'main' ? 'div' : el.tag;
+    return [{ type: 'section', attrs: { tag, ...attrs }, content: orEmpty(content) }];
+  }
+
+  private inlineOf(nodes: HNode[], extra: PMMark[] = []): Inline[] {
+    const marks = [...this.baseMarks(), ...extra];
     const run: Inline[] = [];
     for (const nd of nodes) this.inline(nd, marks, run);
     return run;
@@ -741,7 +931,12 @@ class Converter {
     }
     const t = nd.tag;
     if (BLOCK_TAGS.has(t)) {
-      for (const b of this.block(nd)) run.push({ hoist: b });
+      // <button>Label</button> inside text is just its label here.
+      if (t === 'button') {
+        for (const c of nd.children) this.inline(c, marks, run);
+        return;
+      }
+      for (const b of this.within(marks, () => this.block(nd))) run.push({ hoist: b });
       return;
     }
     if (t === 'br') {
@@ -749,7 +944,7 @@ class Converter {
       return;
     }
     if (t === 'img') {
-      const img = this.image(nd);
+      const img = this.within(marks, () => this.image(nd));
       if (img) run.push({ hoist: img });
       return;
     }
@@ -766,9 +961,20 @@ class Converter {
         .filter((r) => r === 'nofollow' || r === 'sponsored' || r === 'ugc')
         .join(' ');
       if (rel) attrs.rel = rel;
+      const cls = this.plain ? cleanClass(nd.attrs.class) : '';
+      if (cls) attrs.class = cls;
       const next = [...marks.filter((m) => m.type !== 'link'), { type: 'link', attrs }];
       for (const c of nd.children) this.inline(c, next, run);
       return;
+    }
+    if (t === 'span' && this.plain) {
+      const cls = cleanClass(nd.attrs.class);
+      if (nd.attrs.style) this.warn('style-attribute');
+      if (cls && !marks.some((m) => m.type === 'span')) {
+        const styled = [...marks, { type: 'span', attrs: { class: cls } }];
+        for (const c of nd.children) this.inline(c, styled, run);
+        return;
+      }
     }
     const mark = MARK_TAGS[t];
     const next = mark && !marks.some((m) => m.type === mark) ? [...marks, { type: mark }] : marks;
@@ -800,7 +1006,7 @@ class Converter {
           return;
         }
       }
-      out.push({ ...shell, content });
+      out.push({ ...shell, ...(shell.attrs ? { attrs: { ...shell.attrs } } : {}), content });
     };
     for (const it of run) {
       if ('hoist' in it) {
@@ -848,10 +1054,12 @@ class Converter {
     if (loose.length) push(loose);
     if (!items.length) return [];
     const start = Number(el.attrs.start);
+    const { id: _id, ...attrs } = this.attrsOf(el);
+    if (ordered && Number.isInteger(start) && start !== 1 && start >= 0) attrs.start = start;
     return [
       {
         type: ordered ? 'orderedList' : 'bulletList',
-        ...(ordered && Number.isInteger(start) && start !== 1 && start >= 0 ? { attrs: { start } } : {}),
+        ...withAttrs(attrs),
         content: items,
       },
     ];
@@ -923,14 +1131,30 @@ class Converter {
     const capEl = el.children.find((c): c is HEl => typeof c !== 'string' && c.tag === 'figcaption');
     const rest = el.children.filter((c) => c !== capEl);
     const body = this.blocks(rest);
-    if (!capEl) return body;
+    if (!capEl) {
+      if (body.length === 1 && body[0]!.type === 'image') this.figureAttrs(el, body[0]!);
+      return body;
+    }
     const caption = textContent(capEl).replace(WS, ' ').trim();
     const images = body.filter((b) => b.type === 'image');
+    if (images.length === 1 && body.length === 1) this.figureAttrs(el, images[0]!);
     if (caption && images.length === 1 && body.length === 1) {
       images[0]!.attrs = { ...images[0]!.attrs, caption: caption.slice(0, 1000) };
       return body;
     }
     return [...body, ...this.blocks(capEl.children)];
+  }
+
+  private figureAttrs(el: HEl, img: PMNode) {
+    const align = /\bmp-image--(left|center|right|wide|full)\b/.exec(el.attrs.class ?? '')?.[1];
+    const cls = this.plain
+      ? cleanClass(el.attrs.class)
+          .split(' ')
+          .filter((c) => c && !/^mp-image/.test(c))
+          .join(' ')
+      : '';
+    if (align) img.attrs = { ...img.attrs, align };
+    if (cls) img.attrs = { ...img.attrs, class: cls };
   }
 
   private gallery(el: HEl): PMNode[] {
@@ -959,9 +1183,24 @@ class Converter {
         this.warn(raw.startsWith('data:') ? 'image-inline-data' : 'image-missing-src');
         return null;
       }
-      return imageNode({ src }, a);
+      const own: ImportImage = { src };
+      if (this.plain) {
+        own.srcset = a.srcset ?? null;
+        own.sizes = a.sizes ?? null;
+        own.mediaId = Number(a['data-mp-media']) || null;
+      }
+      return this.linked(imageNode(own, a));
     }
-    return imageNode(mapped, a);
+    return this.linked(imageNode(mapped, a));
+  }
+
+  private linked(img: PMNode): PMNode {
+    const l = this.link?.attrs;
+    // WordPress links images to their own file or attachment page by default: that link has no use here.
+    if (!l || (!this.plain && isImageFile(String(l.href)))) return img;
+    const target = l.target === '_blank' ? { target: '_blank' } : {};
+    img.attrs = { ...img.attrs, href: l.href, ...target };
+    return img;
   }
 
   private media(el: HEl): PMNode[] {
@@ -994,6 +1233,10 @@ class Converter {
     return [];
   }
 }
+
+const isImageFile = (href: string) => /\.(?:jpe?g|png|gif|webp|avif|svg)(?:[?#]|$)/i.test(href);
+const orEmpty = (content: PMNode[]): PMNode[] => (content.length ? content : [{ type: 'paragraph' }]);
+const withAttrs = (attrs: Record<string, unknown>) => (Object.keys(attrs).length ? { attrs } : {});
 
 function imageNode(m: ImportImage, a: Record<string, string>): PMNode {
   const int = (v: unknown) => {

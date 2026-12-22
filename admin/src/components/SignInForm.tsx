@@ -1,17 +1,25 @@
-import { useState } from 'react';
-import { errorMessage } from '../lib/api';
+import { useEffect, useState } from 'react';
+import { errorMessage, get, post } from '../lib/api';
 import { signIn } from '../lib/passkeys';
 import { signInWithPassword } from '../lib/password';
 import { useSession } from '../lib/session';
 import { Alert, Button, Field, Input } from './ui';
 
 /** Email + password sign-in, with a passkey as the optional second way in. Shared by /admin and the AI-app consent page. */
-export function SignInForm() {
+export function SignInForm({ email: preset = '' }: { email?: string }) {
   const { reload } = useSession();
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(preset);
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [canReset, setCanReset] = useState(false);
+  const [sent, setSent] = useState(false);
+  useEffect(() => {
+    get<{ passwordReset: boolean }>('/auth/options').then(
+      (o) => setCanReset(o.passwordReset),
+      () => undefined,
+    );
+  }, []);
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
     setError('');
@@ -35,6 +43,11 @@ export function SignInForm() {
       }}
     >
       {error && <Alert>{error}</Alert>}
+      {sent && (
+        <Alert tone="success">
+          If {email} has an account, a link to set a new password is on its way. It works for one hour.
+        </Alert>
+      )}
       <Field label="Email" id="email">
         <Input
           id="email"
@@ -67,6 +80,26 @@ export function SignInForm() {
       >
         Use a passkey instead
       </Button>
+      {canReset && (
+        <button
+          type="button"
+          className="w-full text-center text-sm text-blue-700 hover:underline"
+          disabled={busy}
+          onClick={() => {
+            if (!email.trim()) return setError('Type your email address first.');
+            setBusy(true);
+            setError('');
+            post('/auth/password/forgot', { email: email.trim() })
+              .then(
+                () => setSent(true),
+                (e) => setError(errorMessage(e)),
+              )
+              .finally(() => setBusy(false));
+          }}
+        >
+          Forgot your password?
+        </button>
+      )}
     </form>
   );
 }

@@ -6,6 +6,7 @@
 import { type SiteConfig, SQL_SITE_BY_ID } from '../core/site';
 import type { Env } from '../env';
 import { htmlKey } from './http';
+import { storedMeta } from './pipeline';
 import { renderPath } from './render';
 
 export async function dropStored(
@@ -54,13 +55,7 @@ export async function renderPostToStore(env: Env, siteId: number, postId: number
   if (out.kind !== 'page' || out.status !== 200 || !out.storable) return false;
   await env.STORE.put(htmlKey(siteId, row.path), out.html, {
     httpMetadata: { contentType: 'text/html; charset=utf-8' },
-    customMetadata: {
-      cv: String(out.stamp.cv),
-      gen: String(out.stamp.gen),
-      deps: JSON.stringify(out.stamp.deps),
-      etag: out.etag,
-      csp: out.csp,
-    },
+    customMetadata: storedMeta(out),
   });
   return true;
 }

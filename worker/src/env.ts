@@ -28,6 +28,11 @@ export interface Env {
   /** Optional: analytics (usage page), custom-domain automation, WAF rules. */
   CF_API_TOKEN?: string;
   CF_ACCOUNT_ID?: string;
+  /** This Worker's name, when it was renamed in wrangler.jsonc (default "masterpress"). */
+  WORKER_NAME?: string;
+  /** Optional email (lib/email.ts): `wrangler secret put RESEND_API_KEY` + var MAIL_FROM ("Name <no-reply@example.com>"). */
+  RESEND_API_KEY?: string;
+  MAIL_FROM?: string;
   /** Optional Cloudflare Access in front of the admin host. */
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;

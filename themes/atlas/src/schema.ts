@@ -309,6 +309,12 @@ export const Customizer = z.object({
   search: ArchiveLayout.prefault({}),
   /** Speculation Rules prefetch. Each prefetch costs a Worker request, so "conservative" by default. */
   prefetch: z.enum(['off', 'conservative', 'moderate']).default('conservative'),
+  /** Extra CSS, printed after everything else on every page. */
+  css: z
+    .string()
+    .max(50_000)
+    .refine((v) => !/<\/style/i.test(v), 'CSS cannot contain </style')
+    .default(''),
 });
 export type Customizer = z.infer<typeof Customizer>;
 

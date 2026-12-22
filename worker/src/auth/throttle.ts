@@ -14,6 +14,8 @@ export const AUTH_RULES = {
   invite: { limit: 10, windowSec: 3600 },
   /** Password guesses against one account, from anywhere (on top of the per-IP rule). */
   account: { limit: 10, windowSec: 900 },
+  /** "Forgot password" emails, per visitor and per address. */
+  forgot: { limit: 5, windowSec: 3600 },
   pwchange: { limit: 10, windowSec: 3600 },
 } satisfies Record<string, ThrottleRule>;
 
@@ -36,4 +38,9 @@ export async function hit(
     .first<{ attempts: number; window_start: number }>();
   if (!row || row.attempts <= rule.limit) return 0;
   return Math.max(1, row.window_start + rule.windowSec - now);
+}
+
+/** Forgets the attempts counted for a key (a correct password clears its account's failures). */
+export function clearHits(db: D1Database | D1DatabaseSession, key: string): D1PreparedStatement {
+  return db.prepare('DELETE FROM auth_throttle WHERE key = ?').bind(key);
 }

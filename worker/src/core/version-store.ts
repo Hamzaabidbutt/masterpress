@@ -4,12 +4,21 @@
  *  - Afterwards: serve the cached copy; once it's older than REFRESH_MS, ONE background refresh per
  *    isolate (ctx.waitUntil) re-reads every site this isolate knows in a single `IN (...)` query.
  *  - Merges are monotonic (max per counter), so a lagging read replica can never move versions back.
- * Cost: ≤ 1 query / 30 s / isolate ≈ 2.9k queries/day per always-warm isolate. Zero KV writes on publish.
+ *  - A copy older than MAX_AGE_MS (a quiet isolate) is re-read before it is used, with a short time limit.
+ * Cost: ≤ 1 query / 10 s / isolate ≈ 8.6k queries (one row each) a day per always-warm isolate. Zero KV writes on publish.
  */
 import { clock } from '../lib/time';
 import { mergeVersions, parseVersionsRow, type SiteVersions } from './versions';
 
-export const REFRESH_MS = 30_000;
+export const REFRESH_MS = 10_000;
+/**
+ * An isolate that has not been asked for this long checks before answering: otherwise the first visitor
+ * after a quiet spell would get pages from before the last publish. Under steady traffic the background
+ * refresh keeps copies younger than this, so busy sites never wait.
+ */
+export const MAX_AGE_MS = 30_000;
+/** Longest a request waits for that check; then the cached versions are used. */
+const WAIT_MS = 400;
 /** D1 allows 100 bound parameters per statement. */
 export const MAX_IDS_PER_QUERY = 90;
 
@@ -32,12 +41,19 @@ export class VersionStore {
   ): Promise<SiteVersions | null> {
     const e = this.entries.get(siteId);
     if (!e) return this.firstLoad(siteId, load);
-    if (this.now() - e.at >= this.refreshMs && !this.refreshing) {
+    const age = this.now() - e.at;
+    if (age >= this.refreshMs && !this.refreshing) {
       const p = this.refreshAll(load).finally(() => {
         this.refreshing = null;
       });
       this.refreshing = p;
       waitUntil(p);
+      // Only the request that started the read waits for it: a promise created by another request can't
+      // be awaited safely in Workers.
+      if (age >= Math.max(MAX_AGE_MS, this.refreshMs)) {
+        await Promise.race([p, new Promise((r) => setTimeout(r, WAIT_MS))]);
+        return this.entries.get(siteId)?.v ?? null;
+      }
     }
     return e.v;
   }
@@ -114,7 +130,7 @@ export function d1VersionLoader(db: D1Database | D1DatabaseSession): VersionLoad
 export const versionStore = new VersionStore();
 
 /**
- * De-duplicates background work per key within an isolate: at most one in flight, and not again
+ * De-duplicates refresh work per key within an isolate: at most one in flight, and not again
  * until `cooldownMs` after the last start (stale-while-revalidate page refreshes).
  */
 export class RefreshGate {

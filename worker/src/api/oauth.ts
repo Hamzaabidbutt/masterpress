@@ -7,7 +7,7 @@ import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import * as z from 'zod';
 import { AUTHORIZE_PARAMS, validateAuthorize, withParams } from '../oauth/authorize';
-import { issuer, normalizeGrantScope, SCOPES, type Scope } from '../oauth/config';
+import { ACCESS_LEVELS, issuer, levelOf, SCOPES, scopesOf } from '../oauth/config';
 import { issueCode, OAUTH_SQL, revokeGrant, upsertGrant } from '../oauth/tokens';
 import { type AppEnv, audit, type Ctx, readJson, requireUser } from './context';
 
@@ -17,7 +17,7 @@ oauthApiRoutes.use('*', requireUser);
 const Decision = z.object({
   /** The authorization request's query string, as the consent page received it. */
   params: z.string().max(8000),
-  access: z.enum(['read', 'write']).optional(),
+  access: z.enum(ACCESS_LEVELS).optional(),
 });
 
 function paramsFrom(raw: string): URLSearchParams {
@@ -48,7 +48,8 @@ oauthApiRoutes.get('/request', async (c) => {
     redirectTo:
       target.protocol === 'https:' || target.protocol === 'http:' ? target.host : `${target.protocol}//`,
     scopes: scopes.map((s) => ({ id: s, description: SCOPES[s] })),
-    canWrite: scopes.includes('content:write'),
+    /** The most the app asked for; the person may grant less. */
+    level: levelOf(scopes),
   });
 });
 
@@ -57,8 +58,9 @@ oauthApiRoutes.post('/approve', async (c) => {
   const r = await validated(c, body.params);
   if (!r.ok) return c.json({ redirect: r.redirect });
   const user = c.get('user')!;
-  const wantsWrite = body.access === 'write' && r.req.scopes.includes('content:write');
-  const scopes: Scope[] = normalizeGrantScope(wantsWrite ? ['content:write'] : ['content:read']);
+  // Never more than the app asked for.
+  const asked = ACCESS_LEVELS.indexOf(levelOf(r.req.scopes));
+  const scopes = scopesOf(ACCESS_LEVELS[Math.min(asked, ACCESS_LEVELS.indexOf(body.access ?? 'read'))]!);
   const db = c.get('cdb');
   const grantId = await upsertGrant(db, {
     userId: user.userId,
@@ -109,7 +111,7 @@ oauthApiRoutes.get('/grants', async (c) => {
       name: g.clientName,
       uri: g.clientUri,
       verifiedHost: g.clientKind === 'cimd' ? new URL(g.clientId).host : null,
-      access: g.scope.includes('content:write') ? 'write' : 'read',
+      access: levelOf(g.scope.split(' ')),
       createdAt: g.createdAt,
       lastUsedAt: g.lastUsedAt,
     })),

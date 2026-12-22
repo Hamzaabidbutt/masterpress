@@ -3,10 +3,12 @@
  * ways; `html` and `json` (the editor's own document) are there for exact work.
  *
  *  - In:  Markdown → HTML (marked, GFM) → editor document (the importer's converter, plain-HTML mode).
- *  - Out: editor document → Markdown, below. Blocks Markdown has no syntax for (callouts, FAQ, buttons,
- *         columns…) come out as their nearest readable form; `json` keeps everything.
+ *  - Out: editor document → Markdown, below. Blocks Markdown has no syntax for (sections, columns, FAQ,
+ *         buttons…) come out as the HTML the converter reads back, so reading and saving keeps them.
  */
+import { cleanClass, walkContent } from '@masterpress/shared/blocks';
 import { htmlToDoc } from '@masterpress/shared/import/html';
+import { escapeHtml } from '@masterpress/shared/util';
 import { marked } from 'marked';
 
 export type ContentFormat = 'markdown' | 'html' | 'json';
@@ -40,14 +42,6 @@ export function contentFromInput(format: ContentFormat, value: unknown): ParsedC
 
 // ── document → Markdown ─────────────────────────────────────────────────────────────────────
 
-const CALLOUT_LABEL: Record<string, string> = {
-  info: 'NOTE',
-  note: 'NOTE',
-  success: 'TIP',
-  warning: 'WARNING',
-  danger: 'CAUTION',
-};
-
 function escapeText(t: string): string {
   return t.replace(/([\\`*_[\]<>|~])/g, '\\$1');
 }
@@ -78,8 +72,14 @@ function applyMark(s: string, mark: { type: string; attrs?: Record<string, unkno
       return wrap(s, '<sup>', '</sup>');
     case 'highlight':
       return wrap(s, '<mark>', '</mark>');
+    case 'span': {
+      const cls = cleanClass(mark.attrs?.class);
+      return cls ? wrap(s, `<span class="${cls}">`, '</span>') : s;
+    }
     case 'link': {
       const href = str(mark.attrs?.href);
+      const cls = cleanClass(mark.attrs?.class);
+      if (href && cls) return `<a class="${cls}" href="${escapeHtml(href)}">${s}</a>`;
       return href ? `[${s}](${linkDest(href)})` : s;
     }
     default:
@@ -89,7 +89,7 @@ function applyMark(s: string, mark: { type: string; attrs?: Record<string, unkno
 
 const markKey = (n: Node) =>
   (n.marks ?? [])
-    .map((m) => `${m.type}:${m.type === 'link' ? str(m.attrs?.href) : ''}`)
+    .map((m) => `${m.type}:${str(m.attrs?.href)}:${str(m.attrs?.class)}`)
     .sort()
     .join(',');
 
@@ -172,8 +172,23 @@ function table(n: Node): string {
   return [line(head!), `|${' --- |'.repeat(width)}`, ...body.map(line)].join('\n');
 }
 
+/** The block as HTML the converter reads back (roundTrip markers for what has no HTML form). */
+const asHtml = (n: Node) =>
+  walkContent({ type: 'doc', content: [n] }, { roundTrip: true }).html.replace(/\n\s*\n/g, '\n');
+
+/** Opening and closing tags of a container, from its own rendering, around Markdown content. */
+function container(n: Node, content = children(n)): string {
+  const [open, close] = asHtml({ ...n, content: [MARK] }).split(MARK_HTML);
+  return [open, content, close].filter(Boolean).join('\n\n');
+}
+const MARK: Node = { type: 'paragraph', content: [{ type: 'text', text: '\u0002' }] };
+const MARK_HTML = '<p>\u0002</p>';
+const styled = (a: Record<string, unknown>) => !!(a.class || a.align);
+
 function block(n: Node, _indent: string): string {
   const a = n.attrs ?? {};
+  if (styled(a) && ['paragraph', 'heading', 'bulletList', 'orderedList', 'image'].includes(n.type))
+    return asHtml(n);
   switch (n.type) {
     case 'paragraph':
       return inline(n.content);
@@ -200,35 +215,30 @@ function block(n: Node, _indent: string): string {
     case 'horizontalRule':
       return '---';
     case 'image': {
+      // A library image keeps its id, size and srcset only as HTML.
+      if (a.caption || a.href || a.mediaId || a.srcset) return asHtml(n);
       const title = str(a.title);
-      const img = `![${escapeText(str(a.alt))}](${linkDest(str(a.src))}${title ? ` "${title.replace(/"/g, '\\"')}"` : ''})`;
-      const caption = str(a.caption);
-      return caption ? `${img}\n_${escapeText(caption)}_` : img;
+      return `![${escapeText(str(a.alt))}](${linkDest(str(a.src))}${title ? ` "${title.replace(/"/g, '\\"')}"` : ''})`;
     }
     case 'table':
       return table(n);
     case 'callout':
-      return prefixLines(`[!${CALLOUT_LABEL[str(a.variant)] ?? 'NOTE'}]\n${children(n)}`, '> ', '> ');
+    case 'section':
+    case 'details':
     case 'columns':
     case 'column':
     case 'faq':
-      return children(n);
     case 'faqItem':
-      return `**${escapeText(str(a.question))}**\n\n${children(n)}`;
+      return container(n);
     case 'toc':
-      return '<!-- table of contents -->';
     case 'button':
-      return `[${escapeText(str(a.label))}](${linkDest(str(a.href))})`;
-    case 'embed': {
-      const id = str(a.id);
-      const url =
-        a.provider === 'vimeo' ? `https://vimeo.com/${id}` : `https://www.youtube.com/watch?v=${id}`;
-      return `[${escapeText(str(a.title) || 'Video')}](${url})`;
-    }
+    case 'embed':
+    case 'gallery':
+    case 'spacer':
     case 'reusableBlock':
-      return `<!-- reusable block ${Number(a.ref) || 0} -->`;
+      return asHtml(n);
     case 'html':
-      return str(a.html);
+      return `<mp-html>\n${str(a.html).replace(/\n\s*\n/g, '\n')}\n</mp-html>`;
     default:
       return children(n);
   }

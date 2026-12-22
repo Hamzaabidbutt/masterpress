@@ -7,8 +7,11 @@
  * in (1) — never from the isolate's possibly-older copy — so stamps only move forward.
  */
 
+import { pageLocale } from '@masterpress/shared/content';
 import { autoExcerpt } from '@masterpress/shared/publish';
+import { commentsOpen } from '@masterpress/shared/schemas';
 import {
+  type CommentView,
   collectNeeds,
   type HeadInfo,
   inlineCss,
@@ -27,15 +30,25 @@ import {
 import { IsolateCache } from '../core/isolate-cache';
 import { versionStore } from '../core/version-store';
 import { DepTracker, type PageStamp, parseVersionsRow, type SiteVersions } from '../core/versions';
+import { type CommentRow, commentsDal } from '../db/dal/comments';
 import type { D1Handle } from '../db/dal/model';
 import { type CardRow, publicDal, type SingleRow, type TermRow } from '../db/dal/public';
 import { redirectRuntimeDal } from '../db/dal/seo';
 import type { Env } from '../env';
 import { mediaBase } from '../lib/media-url';
+import { clock } from '../lib/time';
 import { buildHead, type SeoPage, type SeoRow, type SeoSite, shareImage } from '../seo/head';
 import type { LdImage } from '../seo/jsonld';
 import { matchRedirect, type RedirectRule } from '../seo/redirects';
-import { cspFor, MAX_SEARCH_PAGE, type SearchQuery, searchQueryString, sha256b64, strongEtag } from './http';
+import {
+  cspFor,
+  MAX_SEARCH_PAGE,
+  openCsp,
+  type SearchQuery,
+  searchQueryString,
+  sha256b64,
+  strongEtag,
+} from './http';
 import { loadSiteTheme, type SiteTheme, toImg } from './theme-data';
 
 export interface RenderSite {
@@ -274,6 +287,7 @@ export async function renderPath(
     if (row.parentId) add('ancestors', q.ancestors(row.parentId));
     add('prev', q.neighbour(row.type, row.publishedAt, row.id, 'prev'));
     add('next', q.neighbour(row.type, row.publishedAt, row.id, 'next'));
+    if (st.discussion.enabled) add('comments', commentsDal(db, site.id).approvedFor(row.id));
     if (needsMax.related) add('related', q.related(row.id, needsMax.related));
   } else if (route.r === 'home') {
     add('list', q.latest('post', per, offset));
@@ -392,6 +406,15 @@ export async function renderPath(
         for (const a of single.ancestors) crumbs.push({ name: a.title, url: a.url });
         crumbs.push({ name: seoR?.breadcrumbTitle || row.title, url: row.path });
       }
+      const lang = pageLocale(row.locale, row.path, site.locale);
+      // Listings a page shows are its dependencies; its own type covers titles of parents and translations,
+      // and makes a copy stored by a render that raced with this page's own update stale.
+      deps.add(`type:${row.type}`);
+      if (st.discussion.enabled && !preview) {
+        const list = rows<CommentRow>('comments');
+        const open = commentsOpen(st.discussion, row, clock.now());
+        if (open || list.length) single.comments = { open, total: list.length, list: threads(list) };
+      }
       sp = {
         kind: route.isFront ? 'home' : 'single',
         path,
@@ -405,11 +428,14 @@ export async function renderPath(
           ? single.excerpt || tagline || `${site.name}.`
           : single.excerpt || `${row.title} – ${site.name}`,
         image: imageOf(row),
-        lang: row.locale ?? site.locale,
+        lang,
         publishedAt: row.publishedAt,
         modifiedAt: row.updatedAt,
         breadcrumbs: crumbs,
-        translations: rows<{ locale: string | null; path: string }>('translations'),
+        translations: rows<{ id: number; locale: string | null; path: string }>('translations').map((t) => ({
+          locale: pageLocale(t.locale, t.path, site.locale),
+          path: t.id === frontId ? '/' : t.path,
+        })),
         article: {
           author: single.author
             ? { name: single.author.name, url: single.author.url, description: row.authorBio }
@@ -661,6 +687,7 @@ export async function renderPath(
       head: o.head,
       inlineCss: css,
       speculation: spec,
+      code: st.codeHtml,
     };
     const html = renderPage(input, layout);
     const [cssHash, specHash, etag] = await Promise.all([
@@ -673,7 +700,7 @@ export async function renderPath(
       status: o.status,
       html,
       etag,
-      csp: cspFor(env, cssHash, specHash),
+      csp: st.codeHtml ? openCsp(env) : cspFor(env, cssHash, specHash),
       stamp: stampOf(),
       storable: o.storable,
     };
@@ -703,7 +730,7 @@ function fallbackDescription(ctx: PageContext, siteName: string, tagline: string
 
 export function headingsOf(html: string): SinglePost['headings'] {
   const out: SinglePost['headings'] = [];
-  for (const m of html.matchAll(/<h([2-4]) id="([^"]+)">(.*?)<\/h\1>/g)) {
+  for (const m of html.matchAll(/<h([2-4]) id="([^"]+)"[^>]*>(.*?)<\/h\1>/g)) {
     const text = m[3]!
       .replace(/<[^>]+>/g, '')
       .replace(/&(amp|lt|gt|quot|#39);/g, (_, e: string) =>
@@ -713,6 +740,28 @@ export function headingsOf(html: string): SinglePost['headings'] {
     if (out.length >= 60) break;
   }
   return out;
+}
+
+/** Approved comments, oldest first, replies under the comment they answer (one level). */
+function threads(list: CommentRow[]): CommentView[] {
+  const top: CommentView[] = [];
+  const byId = new Map<number, CommentView>();
+  for (const c of list) {
+    const v: CommentView = {
+      id: c.id,
+      author: c.author,
+      url: c.url,
+      staff: c.userId !== null,
+      text: c.body,
+      createdAt: c.createdAt,
+      replies: [],
+    };
+    const parent = c.parentId ? byId.get(c.parentId) : undefined;
+    (parent ? parent.replies : top).push(v);
+    // A reply to a reply joins the same thread.
+    byId.set(c.id, parent ?? v);
+  }
+  return top;
 }
 
 function termTree(rows: TermRow[]): TermLink[] {

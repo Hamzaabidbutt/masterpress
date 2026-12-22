@@ -30,6 +30,11 @@ export interface WalkOptions {
   tocLevels?: readonly number[];
   maxNodes?: number;
   maxDepth?: number;
+  /**
+   * Output that `htmlToDoc` can read back without loss (AI apps editing as HTML): raw HTML blocks are
+   * wrapped in <mp-html>, and reusable blocks and the TOC come out as empty markers.
+   */
+  roundTrip?: boolean;
 }
 
 export interface Heading {
@@ -96,6 +101,37 @@ const LANG_RE = /^[a-z0-9+#-]{1,20}$/i;
 const VIDEO_ID_RE = /^[\w-]{4,32}$/;
 const SRCSET_RE = /^[\w\-./:,%?=&() ]{1,2000}$/; // srcset or sizes (media conditions need parentheses)
 const MAX_TEXT = 100_000;
+/** Tags a `section` node may use. <main> is the page's own; importers map it to div. */
+export const SECTION_TAGS = ['section', 'div', 'article', 'aside', 'header', 'footer', 'nav'] as const;
+const SECTION_TAG_SET: ReadonlySet<string> = new Set(SECTION_TAGS);
+export const SECTION_TONES = ['subtle', 'accent', 'dark', 'outline'] as const;
+export const SECTION_PADS = ['s', 'm', 'l'] as const;
+export const BUTTON_VARIANTS = ['primary', 'secondary', 'outline'] as const;
+export const SPACER_SIZES = ['s', 'm', 'l', 'xl'] as const;
+export const IMAGE_ALIGNS = ['left', 'center', 'right', 'wide', 'full'] as const;
+export const TEXT_ALIGNS = ['left', 'center', 'right', 'justify'] as const;
+export const ID_RE = /^[A-Za-z][\w-]{0,99}$/;
+const CLASS_TOKEN_RE = /^-?[A-Za-z_][\w:/.-]{0,63}$/;
+
+/** Class names that are safe to emit: plain tokens only, at most 20. */
+export function cleanClass(v: unknown): string {
+  if (typeof v !== 'string' || !v) return '';
+  const out: string[] = [];
+  for (const t of v.split(/\s+/)) if (CLASS_TOKEN_RE.test(t) && !out.includes(t)) out.push(t);
+  return out.slice(0, 20).join(' ');
+}
+function oneOf<T extends string>(v: unknown, list: readonly T[]): T | null {
+  return typeof v === 'string' && (list as readonly string[]).includes(v) ? (v as T) : null;
+}
+/** ` class="…"` from the block's own classes, its text alignment and the author's class names. */
+function classAttr(a: Record<string, unknown>, own = ''): string {
+  const align = oneOf(a.align, TEXT_ALIGNS);
+  const cls = [own, align ? `mp-ta-${align}` : '', cleanClass(a.class)].filter(Boolean).join(' ');
+  return cls ? ` class="${cls}"` : '';
+}
+function idAttr(a: Record<string, unknown>): string {
+  return typeof a.id === 'string' && ID_RE.test(a.id) ? ` id="${a.id}"` : '';
+}
 
 function intAttr(v: unknown, min: number, max: number): number | null {
   if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) return null;
@@ -103,6 +139,12 @@ function intAttr(v: unknown, min: number, max: number): number | null {
 }
 function strAttr(v: unknown, max = 1000): string {
   return typeof v === 'string' ? (v.length > max ? v.slice(0, max) : v) : '';
+}
+
+function relTokens(v: unknown): Set<string> {
+  const rel = new Set<string>();
+  if (typeof v === 'string') for (const r of v.split(/\s+/)) if (REL_TOKENS.has(r)) rel.add(r);
+  return rel;
 }
 
 class Walker {
@@ -186,7 +228,7 @@ class Walker {
         return this.textNode(n);
       case 'paragraph': {
         if (!Array.isArray(n.content) || n.content.length === 0) return; // no empty <p>
-        this.html += '<p>';
+        this.html += `<p${idAttr(a)}${classAttr(a)}>`;
         this.children(n, depth);
         this.html += '</p>';
         this.textParts.push('\n');
@@ -200,22 +242,23 @@ class Walker {
         this.html = '';
         const text = this.childrenText(n, depth).trim();
         const id = this.headingId(strAttr(a.id, 100) || text);
-        this.html = `${outer}<h${level} id="${id}">${this.html}</h${level}>`;
+        this.html = `${outer}<h${level} id="${id}"${classAttr(a)}>${this.html}</h${level}>`;
         this.headings.push({ level, text, id });
         this.textParts.push('\n');
         return;
       }
       case 'bulletList':
-        return this.wrap(n, depth, '<ul>', '</ul>');
+        return this.wrap(n, depth, `<ul${classAttr(a)}>`, '</ul>');
       case 'orderedList': {
         const start = intAttr(a.start, 0, 1_000_000);
-        return this.wrap(n, depth, start !== null && start !== 1 ? `<ol start="${start}">` : '<ol>', '</ol>');
+        const from = start !== null && start !== 1 ? ` start="${start}"` : '';
+        return this.wrap(n, depth, `<ol${from}${classAttr(a)}>`, '</ol>');
       }
       case 'listItem':
         this.wrap(n, depth, '<li>', '</li>');
         return;
       case 'blockquote':
-        return this.wrap(n, depth, '<blockquote>', '</blockquote>');
+        return this.wrap(n, depth, `<blockquote${classAttr(a)}>`, '</blockquote>');
       case 'codeBlock': {
         const lang = typeof a.language === 'string' && LANG_RE.test(a.language) ? a.language : '';
         this.html += lang ? `<pre><code class="language-${lang}">` : '<pre><code>';
@@ -263,10 +306,32 @@ class Walker {
       }
       case 'columns': {
         const count = intAttr(a.count, 2, 4) ?? 2;
-        return this.wrap(n, depth, `<div class="mp-cols mp-cols--${count}">`, '</div>');
+        return this.wrap(n, depth, `<div${classAttr(a, `mp-cols mp-cols--${count}`)}>`, '</div>');
       }
       case 'column':
-        return this.wrap(n, depth, '<div class="mp-col">', '</div>');
+        return this.wrap(n, depth, `<div${classAttr(a, 'mp-col')}>`, '</div>');
+      case 'section': {
+        const tag = typeof a.tag === 'string' && SECTION_TAG_SET.has(a.tag) ? a.tag : 'section';
+        const tone = oneOf(a.tone, SECTION_TONES);
+        const pad = oneOf(a.pad, SECTION_PADS);
+        const own = [tone && `mp-sec--${tone}`, pad && `mp-sec--pad-${pad}`].filter(Boolean).join(' ');
+        return this.wrap(n, depth, `<${tag}${idAttr(a)}${classAttr(a, own)}>`, `</${tag}>`);
+      }
+      case 'details': {
+        const summary = strAttr(a.summary, 500).trim() || 'Details';
+        this.html += `<details${idAttr(a)}${classAttr(a, 'mp-details')}${a.open === true ? ' open' : ''}><summary>${escapeHtml(summary)}</summary><div class="mp-details__body">`;
+        this.textParts.push(summary, '\n');
+        this.children(n, depth);
+        this.html += '</div></details>';
+        return;
+      }
+      case 'gallery': {
+        const cols = intAttr(a.columns, 2, 6) ?? 3;
+        return this.wrap(n, depth, `<div${classAttr(a, `mp-gallery mp-gallery--${cols}`)}>`, '</div>');
+      }
+      case 'spacer':
+        this.html += `<div class="mp-spacer mp-spacer--${oneOf(a.size, SPACER_SIZES) ?? 'm'}" aria-hidden="true"></div>`;
+        return;
       case 'faq':
         return this.wrap(n, depth, '<section class="mp-faq">', '</section>');
       case 'faqItem': {
@@ -280,16 +345,19 @@ class Walker {
         return;
       }
       case 'toc':
-        this.hasToc = true;
-        this.html += TOC_PLACEHOLDER;
+        this.hasToc = !this.opt.roundTrip;
+        this.html += this.opt.roundTrip ? '<nav class="mp-toc"></nav>' : TOC_PLACEHOLDER;
         return;
       case 'button': {
         const href = sanitizeUrl(a.href);
         const label = strAttr(a.label, 200);
         if (!href || !label) this.fail('button requires a safe href and a label');
-        const variant = a.variant === 'secondary' ? 'secondary' : 'primary';
-        this.html += `<p class="mp-button-wrap"><a class="mp-button mp-button--${variant}" href="${escapeHtml(href)}">${escapeHtml(label)}</a></p>`;
-        this.trackLink(href);
+        const variant = oneOf(a.variant, BUTTON_VARIANTS) ?? 'primary';
+        const internal = this.trackLink(href);
+        const blank = a.target === '_blank';
+        const rel = relTokens(a.rel);
+        if (blank || (!internal && /^https?:/i.test(href))) rel.add('noopener');
+        this.html += `<p${classAttr(a, 'mp-button-wrap')}><a class="mp-button mp-button--${variant}" href="${escapeHtml(href)}"${blank ? ' target="_blank"' : ''}${rel.size ? ` rel="${[...rel].join(' ')}"` : ''}>${escapeHtml(label)}</a></p>`;
         this.textParts.push(label, '\n');
         return;
       }
@@ -299,11 +367,14 @@ class Walker {
         const ref = intAttr(a.ref, 1, Number.MAX_SAFE_INTEGER);
         if (ref === null) this.fail('reusableBlock requires a numeric ref');
         this.blockRefs.push(ref);
-        this.html += this.opt.blocks?.get(ref) ?? '';
+        this.html += this.opt.roundTrip
+          ? `<div data-mp-block="${ref}"></div>`
+          : (this.opt.blocks?.get(ref) ?? '');
         return;
       }
       case 'html': {
-        if (this.opt.allowRawHtml) this.html += strAttr(a.html, MAX_TEXT);
+        if (this.opt.roundTrip) this.html += `<mp-html>${strAttr(a.html, MAX_TEXT)}</mp-html>`;
+        else if (this.opt.allowRawHtml) this.html += strAttr(a.html, MAX_TEXT);
         else this.droppedRawHtml = true;
         return;
       }
@@ -356,18 +427,25 @@ class Walker {
         return ['<sup>', '</sup>'];
       case 'highlight':
         return ['<mark>', '</mark>'];
+      case 'span': {
+        const cls = cleanClass(m.attrs?.class);
+        return cls ? [`<span class="${cls}">`, '</span>'] : ['', ''];
+      }
       case 'link': {
         const a = m.attrs ?? {};
         const href = sanitizeUrl(a.href);
         if (!href) return ['', '']; // unsafe link: keep the text, drop the link
         const internal = this.trackLink(href);
-        const rel = new Set<string>();
-        if (typeof a.rel === 'string') for (const r of a.rel.split(/\s+/)) if (REL_TOKENS.has(r)) rel.add(r);
+        const rel = relTokens(a.rel);
         const blank = a.target === '_blank';
         if (blank) rel.add('noopener');
         if (!internal && /^https?:/i.test(href)) rel.add('noopener');
         const relAttr = rel.size ? ` rel="${[...rel].join(' ')}"` : '';
-        return [`<a href="${escapeHtml(href)}"${blank ? ' target="_blank"' : ''}${relAttr}>`, '</a>'];
+        const cls = cleanClass(a.class);
+        return [
+          `<a href="${escapeHtml(href)}"${cls ? ` class="${cls}"` : ''}${blank ? ' target="_blank"' : ''}${relAttr}>`,
+          '</a>',
+        ];
       }
       default:
         this.fail(`Unsupported mark type ${JSON.stringify(m?.type)}`);
@@ -407,16 +485,25 @@ class Walker {
     let img = `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}"`;
     if (w && h) img += ` width="${w}" height="${h}"`;
     if (srcset) img += ` srcset="${escapeHtml(srcset)}"${sizes ? ` sizes="${escapeHtml(sizes)}"` : ''}`;
+    const mediaId = intAttr(a.mediaId, 1, Number.MAX_SAFE_INTEGER);
+    if (mediaId && this.opt.roundTrip) img += ` data-mp-media="${mediaId}"`;
     if (title) img += ` title="${escapeHtml(title)}"`;
     img += eager ? ' fetchpriority="high" decoding="async">' : ' loading="lazy" decoding="async">';
-    this.html += caption
-      ? `<figure class="mp-image">${img}<figcaption>${escapeHtml(caption)}</figcaption></figure>`
-      : `<figure class="mp-image">${img}</figure>`;
+    const href = sanitizeUrl(a.href);
+    if (href) {
+      const internal = this.trackLink(href);
+      const blank = a.target === '_blank';
+      const rel = blank || (!internal && /^https?:/i.test(href)) ? ' rel="noopener"' : '';
+      img = `<a href="${escapeHtml(href)}"${blank ? ' target="_blank"' : ''}${rel}>${img}</a>`;
+    }
+    const align = oneOf(a.align, IMAGE_ALIGNS);
+    const cls = classAttr({ class: a.class }, align ? `mp-image mp-image--${align}` : 'mp-image');
+    this.html += `<figure${cls}>${img}${caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : ''}</figure>`;
     if (caption) this.textParts.push(caption, '\n');
     this.images.push({
       src,
       alt,
-      mediaId: intAttr(a.mediaId, 1, Number.MAX_SAFE_INTEGER),
+      mediaId,
       width: w,
       height: h,
     });

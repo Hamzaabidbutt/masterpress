@@ -13,8 +13,15 @@ interface ConnectRequest {
   client: { name: string; uri: string | null; verifiedHost: string | null };
   redirectTo: string;
   scopes: { id: string; description: string }[];
-  canWrite: boolean;
+  level: Access;
 }
+
+type Access = 'read' | 'write' | 'manage';
+const LEVELS: { id: Access; label: string; scope: string }[] = [
+  { id: 'manage', label: 'Whole website', scope: 'site:manage' },
+  { id: 'write', label: 'Content only', scope: 'content:write' },
+  { id: 'read', label: 'Read only', scope: 'content:read' },
+];
 
 /** Leaves the admin for the app (an https page or a native app's own scheme). */
 const leave = (url: string) => window.location.assign(url);
@@ -34,7 +41,7 @@ export function Connect() {
   const params = window.location.search;
   const [req, setReq] = useState<ConnectRequest | null>(null);
   const [error, setError] = useState('');
-  const [access, setAccess] = useState<'read' | 'write'>('read');
+  const [access, setAccess] = useState<Access>('read');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -132,38 +139,27 @@ export function Connect() {
 
       <fieldset className="space-y-2">
         <legend className="mb-1 text-sm font-medium">Access</legend>
-        <label className="flex cursor-pointer gap-3 rounded-md border border-zinc-200 p-3 has-[:checked]:border-zinc-900">
-          <input
-            type="radio"
-            name="access"
-            className="mt-1"
-            checked={access === 'read'}
-            onChange={() => setAccess('read')}
-          />
-          <span className="text-sm">
-            <span className="font-medium">Read only</span>
-            <span className="block text-zinc-600">
-              {req.scopes.find((s) => s.id === 'content:read')?.description}
-            </span>
-          </span>
-        </label>
-        {req.canWrite && (
-          <label className="flex cursor-pointer gap-3 rounded-md border border-zinc-200 p-3 has-[:checked]:border-zinc-900">
+        {LEVELS.filter((l) => req.scopes.some((s) => s.id === l.scope)).map((l) => (
+          <label
+            key={l.id}
+            className="flex cursor-pointer gap-3 rounded-md border border-zinc-200 p-3 has-[:checked]:border-zinc-900"
+          >
             <input
               type="radio"
               name="access"
               className="mt-1"
-              checked={access === 'write'}
-              onChange={() => setAccess('write')}
+              checked={access === l.id}
+              onChange={() => setAccess(l.id)}
             />
             <span className="text-sm">
-              <span className="font-medium">Read and write</span>
+              <span className="font-medium">{l.label}</span>
               <span className="block text-zinc-600">
-                {req.scopes.find((s) => s.id === 'content:write')?.description}
+                {l.id === 'manage' && 'Everything in “Content only”, plus: '}
+                {req.scopes.find((s) => s.id === l.scope)?.description}
               </span>
             </span>
           </label>
-        )}
+        ))}
       </fieldset>
 
       {error && <Alert>{error}</Alert>}

@@ -3,6 +3,8 @@
  * X card, hreflang alternates, verification tags and the JSON-LD graph. Pure: the render path hands
  * in what its two D1 round trips already loaded; nothing here queries.
  */
+
+import { isRtl, localeName } from '@masterpress/shared/content';
 import {
   isArticleType,
   type Robots,
@@ -320,5 +322,15 @@ export function buildHead(site: SeoSite, p: SeoPage): HeadInfo {
     verification,
     jsonLd: serializeGraph(graph),
     lang: p.lang !== site.locale ? p.lang : null,
+    rtl: isRtl(p.lang),
+    languages:
+      p.translations && p.translations.length > 1
+        ? p.translations.map((t) => ({
+            lang: t.locale ?? site.locale,
+            label: localeName(t.locale ?? site.locale),
+            href: t.path,
+            current: t.path === p.path,
+          }))
+        : undefined,
   };
 }

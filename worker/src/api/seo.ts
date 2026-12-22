@@ -325,6 +325,12 @@ seoRoutes.post('/redirects', async (c) => {
   return c.json({ redirect: presentRedirect(row) }, 201);
 });
 
+seoRoutes.get('/redirects/:id', async (c) => {
+  const row = await dal(c).getRedirect(idParam(c));
+  if (!row) throw bad('Not found', 404);
+  return c.json({ redirect: presentRedirect(row) });
+});
+
 seoRoutes.put('/redirects/:id', async (c) => {
   const id = idParam(c);
   const existing = await dal(c).getRedirect(id);

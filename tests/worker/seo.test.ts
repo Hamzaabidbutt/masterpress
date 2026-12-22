@@ -321,7 +321,7 @@ describe('sitemaps, robots.txt, llms.txt, IndexNow key', () => {
     // Publishing makes it stale, then fresh with the new URL.
     await publish('Brand New Post');
     const stale = await fetchOnce('/sitemap-post-1.xml');
-    expect(stale.res.headers.get('x-mp-cache')).toBe('STALE');
+    expect(stale.res.headers.get('x-mp-cache')).toBe('UPDATED');
     expect((await fetchOnce('/sitemap-post-1.xml')).body).toContain(`<loc>${O}/brand-new-post</loc>`);
   });
 

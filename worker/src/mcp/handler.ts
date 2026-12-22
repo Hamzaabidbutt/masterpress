@@ -14,13 +14,15 @@ import type { Context } from 'hono';
 import { type AppEnv, internalRequest } from '../api/context';
 import { ALL_SCOPES, issuer, resourceUrl, sameResource } from '../oauth/config';
 import { type Principal, verifyAccessToken } from '../oauth/tokens';
-import { type ApiCall, ApiError, inputSchema, TOOL_BY_NAME, TOOLS, type ToolDef } from './tools';
+import { type ApiCall, ApiError, type ToolDef } from './kit';
+import { inputSchema, TOOL_BY_NAME, TOOLS } from './tools';
 
 export const MODERN_VERSIONS = ['2026-07-28'] as const;
 export const LEGACY_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'] as const;
 const ALL_VERSIONS: readonly string[] = [...MODERN_VERSIONS, ...LEGACY_VERSIONS];
 const SERVER_INFO = { name: 'masterPress', title: 'masterPress', version: '1.0.0' };
-const MAX_BODY = 512 * 1024;
+/** Room for one 4 MB image as base64 (upload_media). */
+const MAX_BODY = 6 * 1024 * 1024;
 const LIST_TTL_MS = 3_600_000;
 
 /** Per grant, per isolate: a runaway agent loop shouldn't burn the day's request budget. */
@@ -39,9 +41,11 @@ const ERR = {
 
 export const INSTRUCTIONS = `masterPress is a multi-site CMS. Tools act as the user who connected you, with their role on each site.
 Start with list_sites; every other tool takes a site id. Call describe_site before writing, to learn its content types and taxonomies.
-Content is Markdown by default (format "html" or "json" for exact control). New posts are drafts unless you set status.
+Content is Markdown by default. format "html" keeps sections, details, columns, buttons, classes and FAQ blocks; "json" is the exact editor document. New posts are drafts unless you set status.
 update_post changes only the fields you pass. Prefer drafts and let the user publish unless they asked you to.
-Use analyze_seo after writing to check the focus keyphrase, title and readability.`;
+Use analyze_seo after writing to check the focus keyphrase, title and readability.
+The whole site can be changed too: get_site_settings / update_site_settings (name, tagline, logo, favicon, front page), save_menu, get_theme, update_theme, set_custom_css, save_theme_part (header, footer, sidebar widgets), upload_media, set_site_code (analytics, ads). Read the current value before changing it, and check the result with render_page.
+If a page looks out of date, call clear_cache.`;
 
 type Id = string | number | null;
 interface RpcMessage {

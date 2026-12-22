@@ -58,7 +58,7 @@ export async function token(p: Record<string, string | undefined>, headers?: Rec
 }
 
 /** The whole flow for a signed-in user: register a client, approve, exchange the code. */
-export async function connect(user: Client, access: 'read' | 'write', clientId?: string) {
+export async function connect(user: Client, access: 'read' | 'write' | 'manage', clientId?: string) {
   const id = clientId ?? (await register()).body.client_id!;
   const { verifier, challenge } = await pkce();
   const params = authorizeQuery({

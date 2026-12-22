@@ -117,7 +117,7 @@ export const PostSave = z.object({
   template: z.string().max(60).nullable().optional(),
   locale: Locale.nullable().optional(),
   translationGroup: z.number().int().positive().nullable().optional(),
-  commentStatus: z.enum(['open', 'closed']).default('closed'),
+  commentStatus: z.enum(['open', 'closed']).optional(),
   publishedAt: z.number().int().positive().nullable().optional(),
   scheduledFor: z.number().int().positive().nullable().optional(),
   termIds: z.array(z.number().int().positive()).max(200).default([]),
@@ -127,3 +127,5 @@ export const PostSave = z.object({
   baseUpdatedAt: z.number().int().optional(),
 });
 export type PostSave = z.infer<typeof PostSave>;
+
+export * from './site';

@@ -61,7 +61,10 @@ export function buildPostPath(i: PostPathInput): string {
     path = i.rewriteBase ? `/${i.rewriteBase}/${i.slug}` : `/${i.slug}`;
   }
   path = normalizePath(path);
-  return i.localePrefix ? `/${i.localePrefix}${path}` : path;
+  if (!i.localePrefix) return path;
+  const prefix = `/${i.localePrefix}`;
+  // A page named after the language ("es") is that language's home, and its children are already below it.
+  return path === prefix || path.startsWith(`${prefix}/`) ? path : `${prefix}${path}`;
 }
 
 /** "/a//b/" → "/a/b"; "" → "/". */

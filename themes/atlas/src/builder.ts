@@ -110,7 +110,12 @@ export function element(el: Element, b: BuildCtx, where: 'header' | 'drawer' | '
       return sb ? widgetArea(sb.data, b, 'el-widgets') : html``;
     }
     case 'lang':
-      return html``; // hreflang alternates arrive with Phase 4 (translations).
+      return (b.s.languages?.length ?? 0) > 1
+        ? html`<nav class="langs" aria-label="Language"><ul>${b.s.languages!.map(
+            (l) =>
+              html`<li><a href="${l.href}" hreflang="${l.lang}" lang="${l.lang}"${l.current ? raw(' aria-current="true"') : ''}>${l.label}</a></li>`,
+          )}</ul></nav>`
+        : html``;
     case 'toggle':
       b.s.portals.drawer = true;
       return html`<button type="button" class="icon-btn toggle" popovertarget="mp-drawer" aria-label="${el.label}">${ICONS.menu}</button>`;

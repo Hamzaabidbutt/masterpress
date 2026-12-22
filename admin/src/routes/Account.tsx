@@ -10,7 +10,7 @@ interface Grant {
   name: string;
   uri: string | null;
   verifiedHost: string | null;
-  access: 'read' | 'write';
+  access: 'read' | 'write' | 'manage';
   createdAt: number;
   lastUsedAt: number | null;
 }
@@ -48,7 +48,11 @@ function ConnectedApps() {
               <span className="min-w-0">
                 <span className="font-medium break-words">{g.name}</span>
                 <span className="ml-2 text-zinc-500">
-                  {g.access === 'write' ? 'read and write' : 'read only'}
+                  {g.access === 'manage'
+                    ? 'whole website'
+                    : g.access === 'write'
+                      ? 'content only'
+                      : 'read only'}
                   {g.verifiedHost ? ` · ${g.verifiedHost}` : ' · unverified'} · connected{' '}
                   {fmtDate(g.createdAt)} · last used {fmtDate(g.lastUsedAt)}
                 </span>

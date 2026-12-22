@@ -8,7 +8,9 @@ import type { Env } from '../env';
 /** What a connected app may do. Every call still runs with the user's own role on each site. */
 export const SCOPES = {
   'content:read': 'Read sites, posts, pages, terms, media and SEO reports',
-  'content:write': 'Create and edit posts, pages, terms and redirects; move posts to the trash',
+  'content:write': 'Create, edit and delete posts, pages, terms, media and redirects',
+  'site:manage':
+    'Change the site itself: menus, logo, header, footer, sidebars, theme and CSS, front page, settings, comments, scripts and the page cache',
 } as const;
 export type Scope = keyof typeof SCOPES;
 export const ALL_SCOPES = Object.keys(SCOPES) as Scope[];
@@ -63,7 +65,10 @@ export function parseScope(raw: string | null | undefined): Scope[] | null {
   return ALL_SCOPES.filter((s) => out.has(s));
 }
 
-/** Writing implies reading: a grant is either read-only or read and write. */
-export function normalizeGrantScope(scopes: Scope[]): Scope[] {
-  return scopes.includes('content:write') ? ['content:read', 'content:write'] : ['content:read'];
-}
+/** What the person picks on the consent page. Each level includes the ones before it. */
+export const ACCESS_LEVELS = ['read', 'write', 'manage'] as const;
+export type AccessLevel = (typeof ACCESS_LEVELS)[number];
+export const scopesOf = (level: AccessLevel): Scope[] =>
+  ALL_SCOPES.slice(0, ACCESS_LEVELS.indexOf(level) + 1);
+export const levelOf = (scopes: readonly string[]): AccessLevel =>
+  scopes.includes('site:manage') ? 'manage' : scopes.includes('content:write') ? 'write' : 'read';

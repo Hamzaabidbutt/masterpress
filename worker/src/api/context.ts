@@ -42,6 +42,11 @@ const principals = new WeakMap<Request, Principal>();
 
 /** Paths an AI app may reach through MCP tools: site content, and who the user is. */
 const PRINCIPAL_PATHS = /^\/api\/v1\/(site\/|auth\/me$)/;
+/** People, backups and imports stay with people: no scope lets an AI app change these. */
+const PRINCIPAL_NEVER = /^\/api\/v1\/site\/(members|invites|backups|imports)(\/|$)/;
+/** How the site looks and works, as opposed to what it says. */
+const MANAGE_PATHS =
+  /^\/api\/v1\/site\/(appearance|menus|settings|cache|comments|types|taxonomies|field-groups|seo\/settings)(\/|$)/;
 
 export function internalRequest(url: string, init: RequestInit, principal: Principal): Request {
   const req = new Request(url, init);
@@ -109,10 +114,20 @@ export const csrf: MiddlewareHandler<AppEnv> = async (c, next) => {
   const p = principals.get(c.req.raw);
   if (p) {
     // No browser and no cookie: CSRF can't apply. The grant's scope decides instead.
-    if (!PRINCIPAL_PATHS.test(new URL(c.req.url).pathname))
+    const path = new URL(c.req.url).pathname;
+    if (!PRINCIPAL_PATHS.test(path))
       throw new HTTPException(403, { message: 'Not available to connected apps' });
-    if (m !== 'GET' && m !== 'HEAD' && !p.scopes.includes('content:write'))
-      throw new HTTPException(403, { message: 'This connection is read-only' });
+    if (m !== 'GET' && m !== 'HEAD') {
+      if (PRINCIPAL_NEVER.test(path))
+        throw new HTTPException(403, { message: 'Not available to connected apps' });
+      const manage = MANAGE_PATHS.test(path);
+      if (!p.scopes.includes(manage ? 'site:manage' : 'content:write'))
+        throw new HTTPException(403, {
+          message: manage
+            ? 'This connection may not change the site itself. Disconnect the app in masterPress and connect it again to allow that.'
+            : 'This connection is read-only',
+        });
+    }
     return next();
   }
   if (m !== 'GET' && m !== 'HEAD' && m !== 'OPTIONS') {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ContentError, walkContent } from '../src/blocks/walker';
+import { htmlToDoc } from '../src/import/html';
 import { sanitizeUrl } from '../src/util/html';
 
 const doc = (...content: unknown[]) => ({ type: 'doc', content });
@@ -121,4 +122,64 @@ describe('sanitizeUrl', () => {
     ['vbscript:x', null],
     ['\u0000javascript:alert(1)', null],
   ])('%s', (input, out) => expect(sanitizeUrl(input)).toBe(out));
+});
+
+describe('HTML written by people and AI apps', () => {
+  const fromHtml = (s: string) => htmlToDoc(s, { source: 'html' });
+  const html = (d: unknown) => walkContent(d, { roundTrip: true, allowRawHtml: true }).html;
+  const SOURCE = [
+    '<section id="hero" class="mp-sec--accent my-hero"><h2>Hello</h2><p class="lead">One <span class="big">two</span></p></section>',
+    '<details open><summary>More</summary><p>Hidden text</p><ul><li>a</li></ul></details>',
+    '<div class="mp-cols mp-cols--2"><div class="mp-col"><p>L</p></div><div class="mp-col"><p>R</p></div></div>',
+    '<section class="mp-faq"><details class="mp-faq__item"><summary>Why?</summary><div class="mp-faq__answer"><p>Because</p></div></details></section>',
+    '<aside class="mp-callout mp-callout--warning"><p>Careful</p></aside>',
+    '<p class="mp-button-wrap"><a class="mp-button mp-button--outline" href="/go">Go</a></p>',
+    '<figure class="mp-image mp-image--wide"><img src="https://m.test/a.jpg" alt="A" width="10" height="5"><figcaption>Cap</figcaption></figure>',
+    '<div class="mp-spacer mp-spacer--l" aria-hidden="true"></div>',
+    '<article><h3>Card</h3></article>',
+    '<mp-html><marquee>raw</marquee></mp-html>',
+    '<div data-mp-block="7"></div>',
+    '<nav class="mp-toc"></nav>',
+  ].join('');
+
+  it('keeps sections, details, columns, FAQ and the rest as blocks', () => {
+    const { doc: d } = fromHtml(SOURCE);
+    expect((d.content as Array<{ type: string }>).map((n) => n.type)).toEqual([
+      'section',
+      'details',
+      'columns',
+      'faq',
+      'callout',
+      'button',
+      'image',
+      'spacer',
+      'section',
+      'html',
+      'reusableBlock',
+      'toc',
+    ]);
+    const out = walkContent(d);
+    expect(out.html).toContain('<section id="hero" class="mp-sec--accent my-hero">');
+    expect(out.html).toContain('<p class="lead">One <span class="big">two</span></p>');
+    expect(out.html).toMatch(/<details class="mp-details" open><summary>More<\/summary>/);
+    expect(out.html).toContain('<article>');
+    expect(out.faq).toEqual([{ question: 'Why?', answer: 'Because' }]);
+    expect(out.html).not.toContain('marquee'); // raw HTML still needs the right role
+  });
+
+  it('is unchanged by reading and writing it again, any number of times', () => {
+    const once = html(fromHtml(SOURCE).doc);
+    const twice = html(fromHtml(once).doc);
+    expect(twice).toBe(once);
+    expect(html(fromHtml(twice).doc)).toBe(once);
+  });
+
+  it('never lets markup through that could run code', () => {
+    const { doc: d } = fromHtml(
+      '<section onclick="x()" class="a&quot;onload=x"><details ontoggle="x()"><summary>S<script>x()</script></summary><p style="x">T</p></details><script>alert(1)</script><iframe src="https://evil.example"></iframe></section>',
+    );
+    expect(walkContent(d, { allowRawHtml: true }).html).not.toMatch(
+      /onclick|ontoggle|onload|<script|<iframe|style=/,
+    );
+  });
 });

@@ -80,3 +80,4 @@ export const originalKey = (prefix: string, base: string, ext: string) => `${pre
 
 /** True when a key belongs to the site (guards every R2 operation). */
 export const isSiteKey = (siteId: number, key: string) => key.startsWith(`s/${siteId}/`);
+export * from './size';

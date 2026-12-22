@@ -248,7 +248,7 @@ describe('consent and tokens', () => {
     expect(r.body).toMatchObject({
       client: { name: 'Writer Bot', verifiedHost: null },
       redirectTo: '127.0.0.1:33418',
-      canWrite: true,
+      level: 'manage',
     });
     const deny = await user.json<{ redirect: string }>('POST', '/api/v1/oauth/deny', { params: q });
     expect(new URL(deny.body.redirect).searchParams.get('error')).toBe('access_denied');

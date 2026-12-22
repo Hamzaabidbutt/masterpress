@@ -4,7 +4,7 @@
  *    (cron/budget.ts) and each unit of work starts only if its worst-case cost still fits the tick budget,
  *    so a busy network can never push one invocation over the free plan's 50 D1 queries / 50 fetches /
  *    1,000 service calls. What doesn't fit simply waits for the next tick.
- *  - NIGHTLY_CRON: purge old trash, 404 log, expired sessions/invites/throttle rows.
+ *  - NIGHTLY_CRON: purge old trash, spam comments, 404 log, expired sessions/invites/throttle rows.
  * Cross-site reads use SYSTEM_SQL (the cron-only indexes); every write is re-scoped to one site.
  */
 
@@ -14,6 +14,7 @@ import { checkDueLinks, type DueLink, LINKS_PER_PROBE, MAX_EXTERNAL_PER_TICK } f
 import { batchWithBump } from '../core/publish-versions';
 import { USAGE_KEEP_DAYS, usageStatement, utcDay } from '../core/usage';
 import { scopesForPostChange } from '../core/versions';
+import { appearanceDal } from '../db/dal/appearance';
 import { postsDal } from '../db/dal/posts';
 import { SYSTEM_SQL } from '../db/dal/system';
 import { shardBinding, shardNames } from '../db/shards';
@@ -34,8 +35,8 @@ export const NOT_FOUND_DAYS = 90;
 const TRASH_PURGE_PER_RUN = 25;
 const SESSION_IDLE_SEC = 7 * 86400;
 
-/** One site's publish group: post_terms read, publish batch (+ bump), audit batch, + 1 per post (queue send or fallback insert). */
-const publishCost = (posts: number): Usage => ({ d1: 4 + posts, fetch: 0, internal: 4 + posts });
+/** One site's publish group: post_terms read, menu check, publish batch (+ bump), audit batch, + 1 per post (queue send or fallback insert). */
+const publishCost = (posts: number): Usage => ({ d1: 5 + posts, fetch: 0, internal: 5 + posts });
 
 export async function runCron(env: Env, cron: string, now: number) {
   if (cron === env.NIGHTLY_CRON) return nightly(env, now);
@@ -238,12 +239,14 @@ async function publishSite(env: Env, shard: string, siteId: number, rows: Due[],
     const terms = links.filter((l) => l.postId === r.id).map((l) => l.termId);
     for (const s of scopesForPostChange(r.type, [], terms)) scopes.add(s);
   }
+  // A menu skips items whose page is not published yet; menus are cached per render generation.
+  const inMenu = await appearanceDal(content, siteId).anyInMenu(rows.map((r) => r.id));
   const { results } = await batchWithBump(
     env.DB,
     content,
     siteId,
     rows.flatMap((r) => p.publishDueStatements(r.id, now)),
-    { scopes: [...scopes] },
+    { scopes: [...scopes], generation: inMenu },
     now,
     shard === 'DB',
   );
@@ -319,20 +322,21 @@ export async function drainRenderQueue(env: Env, limit: number, meter: Meter | n
 }
 
 /**
- * Nightly maintenance. Per shard: one trash probe, one purge batch for every site's expired posts, and
- * one 404-log prune for all its sites, so the D1 query count grows with shards (≤ 10), not with sites.
+ * Nightly maintenance. Per shard: one trash probe, one purge batch for every site's expired posts, one
+ * 404-log prune and one comment purge for all its sites, so the D1 query count grows with shards (≤ 10), not with sites.
  */
 export async function nightly(env: Env, now: number, opts: { meter?: Meter } = {}) {
   const meter = opts.meter ?? new Meter();
   const m = meterEnv(env, meter);
   let purged = 0;
   let notFound = 0;
+  let comments = 0;
   const { results: siteRows } = await m.DB.prepare('SELECT id, shard FROM sites').all<{
     id: number;
     shard: string;
   }>();
   for (const shard of shards(m)) {
-    if (!meter.fits({ d1: 3, internal: 3 })) break;
+    if (!meter.fits({ d1: 4, internal: 4 })) break;
     const content = shardBinding(m, shard);
     const { results: old } = await content
       .prepare(SYSTEM_SQL.expiredTrash)
@@ -360,6 +364,19 @@ export async function nightly(env: Env, now: number, opts: { meter?: Meter } = {
       } catch (e) {
         console.error('404 prune failed', shard, (e as Error).message);
       }
+      // Spam and trashed comments, after the same time as trashed posts (index comments_queue).
+      try {
+        const r = await content
+          .prepare(
+            `DELETE FROM comments WHERE site_id IN (SELECT value FROM json_each(?))
+               AND status IN ('spam', 'trash') AND created_at < ?`,
+          )
+          .bind(JSON.stringify(ids), now - TRASH_DAYS * 86400)
+          .run();
+        comments += r.meta.changes;
+      } catch (e) {
+        console.error('comment purge failed', shard, (e as Error).message);
+      }
     }
   }
   const [sessions, invites, throttle, , , , , oauthClients] = await m.DB.batch([
@@ -381,6 +398,7 @@ export async function nightly(env: Env, now: number, opts: { meter?: Meter } = {
   return {
     purged,
     notFound,
+    comments,
     sessions: sessions?.meta.changes ?? 0,
     invites: invites?.meta.changes ?? 0,
     throttle: throttle?.meta.changes ?? 0,

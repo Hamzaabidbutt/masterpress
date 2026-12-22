@@ -754,6 +754,239 @@ figcaption {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
+.mp-cols > .mp-col > :last-child,
+[class*="mp-sec--"] > :last-child {
+  margin-bottom: 0;
+}
+.mp-button--outline {
+  background: transparent;
+  border-color: var(--p6);
+  color: var(--p3);
+}
+.mp-button--outline:hover {
+  color: var(--p3);
+}
+.mp-ta-center {
+  text-align: center;
+}
+.mp-ta-right {
+  text-align: right;
+}
+.mp-ta-left {
+  text-align: left;
+}
+.mp-ta-justify {
+  text-align: justify;
+}
+.mp-sec--subtle,
+.mp-sec--accent,
+.mp-sec--dark,
+.mp-sec--outline {
+  margin-bottom: 1.25em;
+  padding: 28px;
+  border-radius: var(--radius);
+}
+.mp-sec--subtle {
+  background: var(--p7);
+}
+.mp-sec--accent {
+  background: var(--p1);
+}
+.mp-sec--dark {
+  background: var(--p3);
+}
+.mp-sec--accent,
+.mp-sec--accent :is(h2, h3, h4, a:not(.mp-button)) {
+  color: var(--p9);
+}
+.mp-sec--dark,
+.mp-sec--dark :is(h2, h3, h4, a:not(.mp-button)) {
+  color: var(--p8);
+}
+.mp-sec--outline {
+  border: 1px solid var(--p6);
+}
+.mp-sec--pad-s {
+  padding: 16px;
+}
+.mp-sec--pad-m {
+  padding: 28px;
+}
+.mp-sec--pad-l {
+  padding: clamp(32px, 6vw, 72px) clamp(20px, 5vw, 56px);
+}
+.mp-image--left img,
+.mp-image--right img,
+.mp-image--center img {
+  max-width: 100%;
+}
+.mp-image--center {
+  display: table;
+  margin-inline: auto;
+}
+@media (min-width: 640px) {
+  .mp-image--left {
+    float: left;
+    max-width: 50%;
+    margin: 0.4em 1.5em 1em 0;
+  }
+  .mp-image--right {
+    float: right;
+    max-width: 50%;
+    margin: 0.4em 0 1em 1.5em;
+  }
+}
+.w-narrow .mp-image--wide,
+.w-full .mp-image--wide {
+  margin-inline: calc(-1 * min(80px, (100vw - 100%) / 2));
+}
+.sb-none .mp-image--full,
+.wrap:not([class*="sb-"]) .mp-image--full {
+  margin-inline: calc(50% - 50vw);
+}
+.mp-gallery {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 1.25em;
+}
+.mp-gallery .mp-image {
+  margin: 0;
+}
+.mp-gallery img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+@media (min-width: 768px) {
+  .mp-gallery--3,
+  .mp-gallery--5,
+  .mp-gallery--6 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .mp-gallery--4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+.mp-spacer {
+  height: 32px;
+}
+.mp-spacer--s {
+  height: 16px;
+}
+.mp-spacer--l {
+  height: 64px;
+}
+.mp-spacer--xl {
+  height: 112px;
+}
+.mp-c-accent {
+  color: var(--p1);
+}
+.mp-c-muted {
+  color: var(--p5);
+}
+.mp-c-red {
+  color: #dc2626;
+}
+.mp-c-green {
+  color: #047857;
+}
+.mp-c-orange {
+  color: #b45309;
+}
+.mp-fs-s {
+  font-size: 0.85em;
+}
+.mp-fs-l {
+  font-size: 1.25em;
+}
+.mp-details {
+  margin-bottom: 1em;
+  padding: 0 16px;
+  border: 1px solid var(--p6);
+  border-radius: var(--radius);
+}
+.mp-details summary {
+  padding: 12px 0;
+  color: var(--p3);
+  font-weight: 600;
+  cursor: pointer;
+}
+.langs ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.langs a[aria-current] {
+  font-weight: 700;
+}
+.comments {
+  margin-top: 3em;
+}
+.comments-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.comments-list .comments-list {
+  margin-left: 20px;
+  padding-left: 16px;
+  border-left: 2px solid var(--p6);
+}
+.comment {
+  margin-bottom: 1.25em;
+  overflow-wrap: anywhere;
+}
+.comment p {
+  margin: 0 0 0.5em;
+}
+.comment-meta,
+.comments-closed {
+  color: var(--p5);
+  font-size: 0.9em;
+}
+.badge {
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--p7);
+  font-size: 0.85em;
+}
+.comment-form label {
+  display: block;
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+.comment-form :is(input, textarea) {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--p5);
+  border-radius: var(--radius);
+  background: var(--p8);
+  color: var(--p4);
+  font: inherit;
+}
+.comment-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 0 16px;
+}
+.hp {
+  position: absolute;
+  left: -9999px;
+}
+.comment-note {
+  display: none;
+}
+.comment-note:target {
+  display: block;
+  padding: 14px 18px;
+  border-left: 4px solid #059669;
+  background: var(--p7);
+}
 .mp-faq__item {
   border-bottom: 1px solid var(--p6);
 }

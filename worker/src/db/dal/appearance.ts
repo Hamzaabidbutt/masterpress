@@ -213,6 +213,14 @@ export function appearanceDal(d: D1Handle, siteId: number) {
         .bind(siteId, postId)
         .first(),
 
+    anyInMenu: async (postIds: number[]) =>
+      !!(await d
+        .prepare(
+          "SELECT 1 AS x FROM menu_items WHERE site_id = ? AND kind = 'post' AND object_id IN (SELECT value FROM json_each(?)) LIMIT 1",
+        )
+        .bind(siteId, JSON.stringify(postIds))
+        .first()),
+
     // ── settings ──
     getSettings: (keys: string[]) =>
       d

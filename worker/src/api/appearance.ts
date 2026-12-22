@@ -214,7 +214,7 @@ appearanceRoutes.get('/appearance', async (c) => {
 });
 
 appearanceRoutes.put('/appearance/customizer', async (c) => {
-  const input = await readJson(c, Customizer);
+  const input = await readJson(c, Customizer, PART_BYTES);
   await commit(c, [dal(c).putSetting('theme.atlas', input, clock.now())]);
   await audit(c, {
     siteId: c.get('site').id,
@@ -347,7 +347,13 @@ appearanceRoutes.delete('/appearance/parts/:id', async (c) => {
 appearanceRoutes.post('/appearance/presets/:name/apply', async (c) => {
   const preset = PRESETS[c.req.param('name')];
   if (!preset) throw bad('Unknown preset', 404);
-  await commit(c, presetStatements(contentDb(c), c.get('site').id, preset, clock.now(), true));
+  // The site's own CSS is content, not part of a preset: it survives the switch.
+  const { results: saved } = await dal(c).getSettings(['theme.atlas']);
+  const css = parseCustomizer(saved[0] ? json<unknown>(saved[0].value, null) : null).css;
+  const stmts = presetStatements(contentDb(c), c.get('site').id, preset, clock.now(), true);
+  if (css)
+    stmts.push(dal(c).putSetting('theme.atlas', { ...parseCustomizer(preset.customizer), css }, clock.now()));
+  await commit(c, stmts);
   await audit(c, {
     siteId: c.get('site').id,
     action: 'theme.preset',
@@ -407,7 +413,19 @@ function itemTree(rows: MenuItemRow[]) {
   return roots;
 }
 
-appearanceRoutes.get('/menus', async (c) => c.json({ menus: (await dal(c).menus()).results }));
+appearanceRoutes.get('/menus', async (c) => {
+  const a = dal(c);
+  const { results: menus } = await a.menus();
+  // ?items=1: with their items, for AI apps.
+  if (c.req.query('items') !== '1' || !menus.length) return c.json({ menus });
+  const rows = await Promise.all(menus.slice(0, 20).map((m) => a.menuItems(m.id)));
+  return c.json({
+    menus: menus.map((m, i) => ({
+      ...m,
+      items: itemTree(rows[i]?.results ?? []),
+    })),
+  });
+});
 
 appearanceRoutes.get('/menus/:id', async (c) => {
   const id = idParam(c);

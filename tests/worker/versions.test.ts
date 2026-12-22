@@ -120,10 +120,10 @@ describe('bump statement (one D1 write, zero KV)', () => {
   });
 });
 
-describe('VersionStore (D1 revalidation every 30 s per isolate, fix #5)', () => {
+describe('VersionStore (D1 revalidation every 10 s per isolate, fix #5)', () => {
   function setup() {
     let now = 1_000_000;
-    const store = new VersionStore(30_000, () => now);
+    const store = new VersionStore(10_000, () => now);
     const db = new Map<number, SiteVersions>([
       [1, v(1)],
       [2, v(10)],
@@ -147,12 +147,12 @@ describe('VersionStore (D1 revalidation every 30 s per isolate, fix #5)', () => 
     expect(t.load).toHaveBeenCalledTimes(1);
   });
 
-  it('serves cached copy, then refreshes ALL known sites once in the background after 30 s', async () => {
+  it('serves cached copy, then refreshes ALL known sites once in the background after 10 s', async () => {
     const t = setup();
     await t.store.get(1, t.load, t.waitUntil);
     await t.store.get(2, t.load, t.waitUntil);
     t.db.set(1, v(2));
-    t.tick(29_999);
+    t.tick(9_999);
     expect((await t.store.get(1, t.load, t.waitUntil))?.cv).toBe(1);
     expect(t.pending).toHaveLength(0);
     t.tick(1);
@@ -165,6 +165,15 @@ describe('VersionStore (D1 revalidation every 30 s per isolate, fix #5)', () => 
     expect(t.load).toHaveBeenLastCalledWith([1, 2]);
     expect((await t.store.get(1, t.load, t.waitUntil))?.cv).toBe(2);
     expect(t.load).toHaveBeenCalledTimes(3);
+  });
+
+  it('an isolate quiet for 30 s checks before it answers', async () => {
+    const t = setup();
+    await t.store.get(1, t.load, t.waitUntil);
+    t.db.set(1, v(2));
+    t.tick(30_000);
+    expect((await t.store.get(1, t.load, t.waitUntil))?.cv).toBe(2);
+    expect(t.load).toHaveBeenCalledTimes(2);
   });
 
   it('a lagging replica never moves versions backwards', async () => {

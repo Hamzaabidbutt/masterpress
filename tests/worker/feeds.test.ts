@@ -123,7 +123,7 @@ describe('site feeds', () => {
     expect((await fetchOnce('/feed')).res.headers.get('x-mp-cache')).toBe('HIT');
     expect(await env.STORE.head(docKey(siteId, '/feed'))).not.toBeNull();
     await publish('Third Story');
-    expect((await fetchOnce('/feed')).res.headers.get('x-mp-cache')).toBe('STALE');
+    expect((await fetchOnce('/feed')).res.headers.get('x-mp-cache')).toBe('UPDATED');
     expect((await fetchOnce('/feed')).body).toContain(`<link>${O}/third-story</link>`);
   });
 });

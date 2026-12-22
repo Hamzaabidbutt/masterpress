@@ -187,12 +187,12 @@ describe('invite CLI', () => {
 
 describe('theme stylesheet', () => {
   const root = path.resolve(import.meta.dirname, '../..');
-  it('the committed CSS manifest matches the current stylesheet (run `pnpm build` after CSS edits)', async () => {
-    const { cssAsset, manifestSource } = await import('../../scripts/lib/theme-css');
+  it('the committed CSS manifest matches the current stylesheet and renderer (run `pnpm build` after edits)', async () => {
+    const { cssAsset, manifestSource, renderBuild } = await import('../../scripts/lib/theme-css');
     const source = readFileSync(path.join(root, 'themes/atlas/styles/base.css'), 'utf8');
     const { href, css } = cssAsset(source);
     expect(readFileSync(path.join(root, 'themes/atlas/src/css-manifest.ts'), 'utf8')).toBe(
-      manifestSource(href),
+      manifestSource(href, renderBuild(root, href)),
     );
     // One small render-blocking file, cached forever: keep it well under 20 KB.
     expect(css.length).toBeLessThan(20_000);

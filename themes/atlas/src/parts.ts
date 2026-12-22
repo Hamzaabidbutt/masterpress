@@ -9,6 +9,7 @@ import type { Img, MenuNode, Paging, PostCard, TermLink } from './types';
 export interface RenderState {
   path: string;
   lang: string;
+  languages?: Array<{ lang: string; label: string; href: string; current: boolean }>;
   timezone: string;
   /** Set by elements that need a single shared popover rendered at the end of <body>. */
   portals: { search: boolean; drawer: boolean };

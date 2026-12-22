@@ -30,7 +30,7 @@ export function cspFor(env: Pick<Env, 'ENVIRONMENT'>, styleHash: string, specHas
     "default-src 'none'",
     `style-src 'self' 'sha256-${styleHash}'`,
     "img-src 'self' https: data:",
-    "font-src 'self'",
+    "font-src 'self' https: data:", // fonts named in the site's own CSS
     // No page script can run (script-src is hash-only), so this only lets audit tools such as Lighthouse
     // fetch /robots.txt from the page's context.
     "connect-src 'self'",
@@ -39,6 +39,30 @@ export function cspFor(env: Pick<Env, 'ENVIRONMENT'>, styleHash: string, specHas
     "base-uri 'none'",
     "frame-ancestors 'none'",
     "manifest-src 'self'",
+  ];
+  if (env.ENVIRONMENT === 'production') d.push('upgrade-insecure-requests');
+  return d.join('; ');
+}
+
+/**
+ * Policy of a site whose admin added scripts (analytics, ads, embeds). Ad and tag scripts load more
+ * scripts from hosts nobody can list in advance, so any https source is allowed. The admin app is not
+ * affected: it lives on its own host with its own policy and host-only cookies.
+ */
+export function openCsp(env: Pick<Env, 'ENVIRONMENT'>): string {
+  const d = [
+    "default-src 'self' https: data: blob:",
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https: blob:",
+    "style-src 'self' 'unsafe-inline' https:",
+    "img-src 'self' https: data: blob:",
+    "font-src 'self' https: data:",
+    "connect-src 'self' https: wss: data: blob:",
+    'frame-src https: data: blob:',
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "form-action 'self' https:",
+    "base-uri 'none'",
+    "frame-ancestors 'none'",
   ];
   if (env.ENVIRONMENT === 'production') d.push('upgrade-insecure-requests');
   return d.join('; ');

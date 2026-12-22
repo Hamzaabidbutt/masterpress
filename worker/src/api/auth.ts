@@ -21,10 +21,13 @@ import { HTTPException } from 'hono/http-exception';
 import * as z from 'zod';
 import { auditStatement } from '../auth/audit';
 import { sha256Hex } from '../auth/crypto';
+import { createInvite, inviteUrl } from '../auth/invites';
 import { hashPassword, MAX_LENGTH, passwordProblem, verifyPassword } from '../auth/password';
 import { createSession, revokeSession, SESSION_COOKIE, SESSION_TTL } from '../auth/sessions';
 import { signPayload, verifyPayload } from '../auth/signed';
-import { AUTH_RULES, hit } from '../auth/throttle';
+import { AUTH_RULES, clearHits, hit } from '../auth/throttle';
+import { normalizeHost } from '../core/site';
+import { mailReady, resetMail, sendMail } from '../lib/email';
 import { clock } from '../lib/time';
 import {
   type AppEnv,
@@ -39,6 +42,7 @@ import {
 
 const CHALLENGE_COOKIE = '__Host-mp_chal';
 const CHALLENGE_TTL = 300;
+const RESET_TTL = 3600;
 const RP_NAME = 'masterPress';
 
 const Credential = z.object({
@@ -214,7 +218,10 @@ authRoutes.post('/login/password', async (c) => {
   await throttle(c, 'ip');
   const { email, password } = await readJson(c, PasswordLogin);
   const db = c.get('cdb');
-  const wait = await hit(db, `account:${await sha256Hex(email)}`, AUTH_RULES.account);
+  // Counted before the check, so parallel guesses can't slip past the limit, and cleared by a correct
+  // password: only failures add up, and signing in often never locks anyone out.
+  const accountKey = `account:${await sha256Hex(email)}`;
+  const wait = await hit(db, accountKey, AUTH_RULES.account);
   if (wait > 0) {
     c.header('retry-after', String(wait));
     throw new HTTPException(429, { message: 'Too many attempts for this account, try again later' });
@@ -226,6 +233,7 @@ authRoutes.post('/login/password', async (c) => {
   const res = await verifyPassword(c.env, user?.password_hash ?? null, password);
   if (!user || !res.ok) throw new HTTPException(401, { message: 'Email or password is incorrect' });
   const stmts = [
+    clearHits(db, accountKey),
     auditStatement(db, {
       userId: user.id,
       action: 'auth.login',
@@ -244,6 +252,45 @@ authRoutes.post('/login/password', async (c) => {
   return c.json({ ok: true });
 });
 
+/** What the sign-in page may offer. */
+authRoutes.get('/options', (c) => c.json({ passwordReset: mailReady(c.env) }));
+
+const Forgot = z.object({ email: z.string().trim().toLowerCase().email().max(254) });
+
+/**
+ * "Forgot password": emails a one-hour, one-use link when the address has an active account. The answer is
+ * the same either way and the mail goes out after it, so neither tells whether an account exists.
+ */
+authRoutes.post('/password/forgot', async (c) => {
+  if (!mailReady(c.env)) throw new HTTPException(404, { message: 'Email is not set up on this server' });
+  await throttle(c, 'forgot');
+  const { email } = await readJson(c, Forgot);
+  const db = c.get('cdb');
+  const over = (await hit(db, `forgot:${await sha256Hex(email)}`, AUTH_RULES.forgot)) > 0;
+  const send = async () => {
+    const user = await db
+      .prepare("SELECT id FROM users WHERE email = ? AND status = 'active'")
+      .bind(email)
+      .first<{ id: number }>();
+    if (!user) return;
+    // created_by stays empty: only the owner of the mailbox ever sees this link, so it may set credentials.
+    const inv = await createInvite(db, { email }, RESET_TTL);
+    await auditStatement(db, {
+      userId: user.id,
+      action: 'auth.reset_requested',
+      entityType: 'invite',
+      entityId: inv.hash.slice(0, 12),
+      ipHash: await clientIpHash(c),
+    }).run();
+    await sendMail(
+      c.env,
+      resetMail(email, inviteUrl(normalizeHost(c.env.ADMIN_HOST) ?? c.env.ADMIN_HOST, inv.token)),
+    );
+  };
+  if (!over) c.executionCtx.waitUntil(send());
+  return c.json({ ok: true });
+});
+
 authRoutes.post('/logout', async (c) => {
   const u = c.get('user');
   if (u) {
@@ -255,23 +302,108 @@ authRoutes.post('/logout', async (c) => {
 });
 
 // ───────────── invites (account creation / recovery) ─────────────
-async function liveInvite(c: Ctx, token: string) {
+interface LiveInvite {
+  token_hash: string;
+  email: string;
+  siteName: string | null;
+  role: string | null;
+  /** The account this email already has, if any. */
+  userId: number | null;
+  status: string | null;
+  /**
+   * `credentials`: the invite may create the account or (re)set how it signs in.
+   * `membership`: the account exists and the invite came from a site admin, who gets to see the link. It
+   *   may only add the site role, and only while signed in as that account; otherwise a site admin could
+   *   invite the owner's address and take the owner's account over.
+   */
+  grants: 'credentials' | 'membership';
+}
+
+async function liveInvite(c: Ctx, token: string): Promise<LiveInvite> {
   const hash = await sha256Hex(token);
   const inv = await c
     .get('cdb')
     .prepare(
-      'SELECT token_hash, email FROM invites WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?',
+      `SELECT i.token_hash, i.email, i.role, s.name AS siteName, u.id AS userId, u.status,
+         (i.created_by IS NULL OR COALESCE(cb.is_superadmin, 0) = 1) AS trusted
+       FROM invites i LEFT JOIN sites s ON s.id = i.site_id LEFT JOIN users u ON u.email = i.email
+         LEFT JOIN users cb ON cb.id = i.created_by
+       WHERE i.token_hash = ? AND i.used_at IS NULL AND i.expires_at > ?`,
     )
     .bind(hash, clock.now())
-    .first<{ token_hash: string; email: string }>();
+    .first<Omit<LiveInvite, 'grants'> & { trusted: number }>();
   if (!inv) throw new HTTPException(410, { message: 'This invite link is invalid or has expired' });
-  return inv;
+  const { trusted, ...rest } = inv;
+  return { ...rest, grants: rest.userId && !trusted ? 'membership' : 'credentials' };
 }
+
+function requireCredentialGrant(inv: LiveInvite) {
+  if (inv.grants !== 'credentials')
+    throw new HTTPException(409, {
+      message: 'This email already has an account. Sign in to it first, then open this link again.',
+    });
+}
+
+/** What the invite page needs to show the right form. The token itself is the secret. */
+authRoutes.post('/invite/info', async (c) => {
+  await throttle(c, 'invite');
+  const { token } = await readJson(c, InviteOptions);
+  const inv = await liveInvite(c, token);
+  const me = c.get('user');
+  return c.json({
+    email: inv.email,
+    siteName: inv.siteName,
+    role: inv.role,
+    mode: inv.grants === 'membership' ? 'join' : inv.userId ? 'reset' : 'create',
+    signedInAs: me?.email ?? null,
+  });
+});
+
+/** Joins a site with an account that already exists: signed in as that account, no credential changes. */
+authRoutes.post('/invite/join', requireUser, async (c) => {
+  await throttle(c, 'invite');
+  const { token } = await readJson(c, InviteOptions);
+  const inv = await liveInvite(c, token);
+  const me = c.get('user')!;
+  if (inv.userId !== me.userId)
+    throw new HTTPException(403, { message: `This invite is for ${inv.email}. Sign in with that account.` });
+  const db = c.get('cdb');
+  const now = clock.now();
+  const used = await db
+    .prepare(
+      'UPDATE invites SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ? RETURNING site_id, role',
+    )
+    .bind(now, inv.token_hash, now)
+    .first<{ site_id: number | null; role: string | null }>();
+  if (!used) throw new HTTPException(410, { message: 'This invite link is invalid or has expired' });
+  const stmts = [
+    auditStatement(db, {
+      siteId: used.site_id,
+      userId: me.userId,
+      action: 'auth.invite_accepted',
+      entityType: 'invite',
+      entityId: inv.token_hash.slice(0, 12),
+      ipHash: await clientIpHash(c),
+    }),
+  ];
+  if (used.site_id && used.role)
+    stmts.unshift(
+      db
+        .prepare(
+          `INSERT INTO memberships (site_id, user_id, role, created_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT (site_id, user_id) DO UPDATE SET role = excluded.role`,
+        )
+        .bind(used.site_id, me.userId, used.role, now),
+    );
+  await db.batch(stmts);
+  return c.json({ ok: true });
+});
 
 authRoutes.post('/invite/options', async (c) => {
   await throttle(c, 'invite');
   const { token } = await readJson(c, InviteOptions);
   const inv = await liveInvite(c, token);
+  requireCredentialGrant(inv);
   const { results: existing } = await c
     .get('cdb')
     .prepare('SELECT p.id, p.transports FROM passkeys p JOIN users u ON u.id = p.user_id WHERE u.email = ?')
@@ -300,7 +432,7 @@ authRoutes.post('/invite/verify', async (c) => {
   const hash = await sha256Hex(body.token);
   const chal = await takeChallenge<{ inv: string }>(c, 'register');
   if (chal.inv !== hash) throw new HTTPException(400, { message: 'Challenge does not match this invite' });
-  await liveInvite(c, body.token);
+  requireCredentialGrant(await liveInvite(c, body.token));
 
   let reg: Awaited<ReturnType<typeof verifyRegistrationResponse>>;
   try {
@@ -343,7 +475,21 @@ async function acceptInvite(c: Ctx, hash: string, displayName: string | undefine
 
   const name = displayName ?? inv.email.split('@')[0]!;
   const userIdSql = '(SELECT id FROM users WHERE email = ?)';
-  const stmts = [
+  const before = await db
+    .prepare('SELECT id, is_superadmin FROM users WHERE email = ?')
+    .bind(inv.email)
+    .first<{ id: number; is_superadmin: number }>();
+  const stmts: D1PreparedStatement[] = [];
+  // Becoming the network's superadmin starts clean: whoever opened this account earlier (a site admin can
+  // create one for any address) must not keep a way in.
+  if (before && inv.is_superadmin && !before.is_superadmin)
+    stmts.push(
+      db.prepare('DELETE FROM passkeys WHERE user_id = ?').bind(before.id),
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(before.id),
+      db.prepare('DELETE FROM oauth_grants WHERE user_id = ?').bind(before.id),
+      db.prepare('UPDATE users SET password_hash = NULL WHERE id = ?').bind(before.id),
+    );
+  stmts.push(
     db
       .prepare(
         `INSERT INTO users (email, display_name, is_superadmin, created_at, password_hash, password_changed_at)
@@ -360,7 +506,7 @@ async function acceptInvite(c: Ctx, hash: string, displayName: string | undefine
         cred.passwordHash ?? null,
         cred.passwordHash ? now : null,
       ),
-  ];
+  );
   if (cred.passkey) {
     const [id, ...rest] = cred.passkey;
     stmts.push(
@@ -408,6 +554,7 @@ authRoutes.post('/invite/password', async (c) => {
   await throttle(c, 'invite');
   const body = await readJson(c, InvitePassword);
   const inv = await liveInvite(c, body.token);
+  requireCredentialGrant(inv);
   const problem = passwordProblem(body.password, inv.email);
   if (problem) throw new HTTPException(422, { message: problem });
   return acceptInvite(c, inv.token_hash, body.displayName, {

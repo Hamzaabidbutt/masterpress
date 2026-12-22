@@ -5,6 +5,7 @@ import { HTTPException } from 'hono/http-exception';
 import * as z from 'zod';
 import { createInvite, inviteUrl } from '../auth/invites';
 import { normalizeHost } from '../core/site';
+import { inviteMail, sendMail } from '../lib/email';
 import { clock } from '../lib/time';
 import { type AppEnv, audit, readJson, requireCap } from './context';
 
@@ -73,13 +74,9 @@ memberRoutes.post('/invites', requireCap('users.manage'), async (c) => {
     entityId: inv.hash.slice(0, 12),
     meta: { email: input.email, role: input.role },
   });
-  return c.json(
-    {
-      url: inviteUrl(normalizeHost(c.env.ADMIN_HOST) ?? c.env.ADMIN_HOST, inv.token),
-      expiresAt: inv.expiresAt,
-    },
-    201,
-  );
+  const url = inviteUrl(normalizeHost(c.env.ADMIN_HOST) ?? c.env.ADMIN_HOST, inv.token);
+  const emailed = await sendMail(c.env, inviteMail(input.email, c.get('site').name, input.role, url));
+  return c.json({ url, expiresAt: inv.expiresAt, emailed }, 201);
 });
 
 memberRoutes.get('/audit', requireCap('users.manage'), async (c) => {

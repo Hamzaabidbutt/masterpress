@@ -21,6 +21,8 @@ export interface PageStamp {
   gen: number;
   /** Listing scopes the page used, with the scope version at render time. */
   deps: Record<string, number>;
+  /** RENDER_BUILD that made it (stored copies only). */
+  build?: string;
 }
 
 /** `tax:<name>` changes only with per-term SEO (indexability), which taxonomy sitemaps depend on. */

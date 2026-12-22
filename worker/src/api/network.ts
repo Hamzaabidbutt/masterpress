@@ -2,18 +2,20 @@
  * Superadmin ("network") API: sites, domains, users, invites. Every mutation is audited and, where it
  * changes host routing or site identity, republishes the site's KV config (admin-path KV writes only).
  */
-import { DomainCreate, InviteCreate, SiteCreate, SiteUpdate } from '@masterpress/shared/schemas';
+import { DomainCreate, InviteCreate, Role, SiteCreate, SiteUpdate } from '@masterpress/shared/schemas';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import * as z from 'zod';
 import { createInvite, inviteUrl } from '../auth/invites';
 import { revokeAllSessions } from '../auth/sessions';
 import { bootstrapStatements } from '../core/bootstrap';
+import { attachDomain, canAttach, detachDomain, workerName } from '../core/cf-domains';
 import { normalizeHost, publishSiteConfig } from '../core/site';
 import { databaseSizes, FREE_LIMITS } from '../core/usage';
 import { versionStore } from '../core/version-store';
 import { bumpStatement, parseVersionsRow } from '../core/versions';
 import { shardBinding, shardNames } from '../db/shards';
+import { inviteMail, mailReady, sendMail } from '../lib/email';
 import { clock } from '../lib/time';
 import { type AppEnv, audit, type Ctx, readJson, requireSuperadmin } from './context';
 
@@ -234,8 +236,53 @@ networkRoutes.post('/sites/:id/domains', async (c) => {
   await db.batch(stmts);
   await publishSiteConfig(c.env, siteId);
   await audit(c, { siteId, action: 'domain.add', entityType: 'domain', entityId: host, meta: { primary } });
-  return c.json({ hostname: host, isPrimary: primary, status: 'pending' }, 201);
+  const connect = await connectHost(c, siteId, host);
+  return c.json(
+    {
+      hostname: host,
+      isPrimary: primary,
+      status: connect.state === 'connected' ? 'active' : 'pending',
+      connect,
+    },
+    201,
+  );
 });
+
+/** Asks Cloudflare to route the hostname here (when a token is set) and remembers the outcome. */
+async function connectHost(c: Ctx, siteId: number, host: string) {
+  const r = await attachDomain(c.env, host);
+  if (r.state !== 'manual') {
+    await c
+      .get('cdb')
+      .prepare('UPDATE domains SET status = ? WHERE site_id = ? AND hostname = ?')
+      .bind(r.state === 'connected' ? 'active' : 'pending', siteId, host)
+      .run();
+    await audit(c, {
+      siteId,
+      action: 'domain.connect',
+      entityType: 'domain',
+      entityId: host,
+      meta: r,
+    });
+  }
+  return r;
+}
+
+networkRoutes.post('/sites/:id/domains/:domainId/connect', async (c) => {
+  const siteId = idParam(c);
+  const d = await c
+    .get('cdb')
+    .prepare('SELECT hostname FROM domains WHERE id = ? AND site_id = ?')
+    .bind(idParam(c, 'domainId'), siteId)
+    .first<{ hostname: string }>();
+  if (!d) throw new HTTPException(404, { message: 'Domain not found' });
+  return c.json({ connect: await connectHost(c, siteId, d.hostname) });
+});
+
+/** Which optional helpers are switched on, so the admin can show the right instructions. */
+networkRoutes.get('/features', (c) =>
+  c.json({ email: mailReady(c.env), domains: canAttach(c.env), worker: workerName(c.env) }),
+);
 
 networkRoutes.post('/sites/:id/domains/:domainId/primary', async (c) => {
   const siteId = idParam(c);
@@ -277,8 +324,9 @@ networkRoutes.delete('/sites/:id/domains/:domainId', async (c) => {
       .run();
   }
   await publishSiteConfig(c.env, siteId, [d.hostname]);
+  const release = await detachDomain(c.env, d.hostname);
   await audit(c, { siteId, action: 'domain.remove', entityType: 'domain', entityId: d.hostname });
-  return c.json({ ok: true });
+  return c.json({ ok: true, release });
 });
 
 // ───────────── users ─────────────
@@ -306,6 +354,60 @@ const UserPatch = z
     displayName: z.string().trim().min(1).max(80).optional(),
   })
   .refine((v) => Object.keys(v).length > 0, 'Nothing to update');
+
+/** One user: the sites they work on and how they can sign in. */
+networkRoutes.get('/users/:id', async (c) => {
+  const id = idParam(c);
+  const db = c.get('cdb');
+  const [user, sites] = await Promise.all([
+    db
+      .prepare(
+        `SELECT id, email, display_name AS displayName, is_superadmin AS isSuperadmin, status, last_login_at AS lastLoginAt,
+           password_hash IS NOT NULL AS hasPassword, (SELECT COUNT(*) FROM passkeys WHERE user_id = users.id) AS passkeys
+         FROM users WHERE id = ?`,
+      )
+      .bind(id)
+      .first(),
+    db
+      .prepare(
+        `SELECT s.id, s.name, m.role FROM memberships m JOIN sites s ON s.id = m.site_id
+         WHERE m.user_id = ? AND s.deleted_at IS NULL ORDER BY s.name LIMIT 200`,
+      )
+      .bind(id)
+      .all(),
+  ]);
+  if (!user) throw new HTTPException(404, { message: 'User not found' });
+  return c.json({ user, sites: sites.results });
+});
+
+/** Gives an existing user a role on a site, or removes them from it (role: null). */
+networkRoutes.put('/users/:id/sites/:siteId', async (c) => {
+  const userId = idParam(c);
+  const siteId = idParam(c, 'siteId');
+  await getSite(c, siteId);
+  const { role } = await readJson(c, z.object({ role: Role.nullable() }));
+  const db = c.get('cdb');
+  if (role) {
+    const row = await db
+      .prepare(
+        `INSERT INTO memberships (site_id, user_id, role, created_at) SELECT ?1, id, ?3, ?4 FROM users WHERE id = ?2
+         ON CONFLICT (site_id, user_id) DO UPDATE SET role = excluded.role RETURNING user_id`,
+      )
+      .bind(siteId, userId, role, clock.now())
+      .first();
+    if (!row) throw new HTTPException(404, { message: 'User not found' });
+  } else {
+    await db.prepare('DELETE FROM memberships WHERE site_id = ? AND user_id = ?').bind(siteId, userId).run();
+  }
+  await audit(c, {
+    siteId,
+    action: role ? 'member.role' : 'member.remove',
+    entityType: 'user',
+    entityId: userId,
+    meta: { role },
+  });
+  return c.json({ ok: true });
+});
 
 networkRoutes.patch('/users/:id', async (c) => {
   const id = idParam(c);
@@ -363,7 +465,7 @@ async function renameAuthor(c: Ctx, userId: number, name: string) {
 // ───────────── invites (any site, or superadmin) ─────────────
 networkRoutes.post('/invites', async (c) => {
   const input = await readJson(c, InviteCreate);
-  if (input.siteId) await getSite(c, input.siteId);
+  const site = input.siteId ? await getSite(c, input.siteId) : null;
   const inv = await createInvite(c.get('cdb'), {
     email: input.email,
     siteId: input.siteId ?? null,
@@ -378,13 +480,12 @@ networkRoutes.post('/invites', async (c) => {
     entityId: inv.hash.slice(0, 12),
     meta: { email: input.email, role: input.role, superadmin: input.isSuperadmin },
   });
-  return c.json(
-    {
-      url: inviteUrl(normalizeHost(c.env.ADMIN_HOST) ?? c.env.ADMIN_HOST, inv.token),
-      expiresAt: inv.expiresAt,
-    },
-    201,
+  const url = inviteUrl(normalizeHost(c.env.ADMIN_HOST) ?? c.env.ADMIN_HOST, inv.token);
+  const emailed = await sendMail(
+    c.env,
+    inviteMail(input.email, site?.name ?? null, input.role ?? (input.isSuperadmin ? 'owner' : null), url),
   );
+  return c.json({ url, expiresAt: inv.expiresAt, emailed }, 201);
 });
 
 networkRoutes.get('/audit', async (c) => {

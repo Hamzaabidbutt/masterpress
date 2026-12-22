@@ -3,6 +3,7 @@
  * listings the layout needs (so the caller can load them in one batch), and render the document.
  */
 import { authorBox, type BuildCtx, footer, header, portals, widgetArea } from './builder';
+import { comments } from './comments';
 import { anyFact, matchingParts, matchScore, pageFacts, pickPart } from './conditions';
 import { customizerCss, layoutCss } from './customizer';
 import { html, type Raw, raw } from './html';
@@ -225,13 +226,13 @@ function singleMain(
     }${ctx.next && html`<a class="pn-next" rel="next" href="${ctx.next.url}"><span>Next</span>${ctx.next.title}</a>`}</nav>`
   }${
     L.related &&
-    b.data.related.length &&
+    b.data.related.length > 0 &&
     html`<section class="related" aria-labelledby="related-h"><h2 id="related-h">Related</h2><div class="cards grid c-3">${b.data.related
       .slice(0, 3)
       .map((x) =>
         card(x, { showImage: true, excerptWords: 0, meta: ['date'], heading: 'h3' }, b.s),
       )}</div></section>`
-  }`;
+  }${p.comments && comments(p.comments, p.id, b.s)}`;
   return { above, main };
 }
 
@@ -289,7 +290,8 @@ function notFoundMain(r: Resolved): Raw {
 export function inlineCss(theme: ThemeData, r: Resolved): string {
   return (
     customizerCss(theme.customizer) +
-    layoutCss(r.header?.data ?? null, r.footer?.data ?? null, theme.site.identity.logoWidth)
+    layoutCss(r.header?.data ?? null, r.footer?.data ?? null, theme.site.identity.logoWidth) +
+    (theme.customizer.css ?? '')
   );
 }
 
@@ -316,7 +318,8 @@ export function renderPage(input: RenderInput, r: Resolved): string {
   const { theme, ctx } = input;
   const s: RenderState = {
     path: input.path,
-    lang: theme.site.lang,
+    lang: input.head.lang || theme.site.lang,
+    languages: input.head.languages ?? [],
     timezone: theme.site.timezone,
     portals: { search: false, drawer: false },
   };
@@ -338,7 +341,7 @@ export function renderPage(input: RenderInput, r: Resolved): string {
   const bodyCls = `ctx-${ctx.kind}${ctx.kind === 'single' ? ` type-${ctx.post.type}` : ''}${transparent ? ' has-transparent-header' : ''}`;
   const wrapCls = `wrap w-${r.width}${r.side !== 'none' ? ` sb-${r.side}` : ''}`;
 
-  return `<!doctype html>${html`<html lang="${h.lang || theme.site.lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${h.title}</title>${
+  return `<!doctype html>${html`<html lang="${h.lang || theme.site.lang}"${h.rtl ? raw(' dir="rtl"') : ''}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${h.title}</title>${
     h.description && html`<meta name="description" content="${h.description}">`
   }${h.robots && html`<meta name="robots" content="${h.robots}">`}${h.canonical && html`<link rel="canonical" href="${h.canonical}">`}${
     !!h.alternates?.length &&
@@ -353,13 +356,13 @@ export function renderPage(input: RenderInput, r: Resolved): string {
     h.verification.map((v) => html`<meta name="${v.name}" content="${v.content}">`)
   }${input.speculation && html`<script type="speculationrules">${raw(input.speculation)}</script>`}${
     h.jsonLd && html`<script type="application/ld+json">${raw(h.jsonLd)}</script>`
-  }${theme.site.icon && html`<link rel="icon" href="${theme.site.icon}">`}</head><body class="${bodyCls}"><a class="skip" href="#main">Skip to content</a>${hook(r, 'before_header')}${hdr}${hook(
+  }${theme.site.icon && html`<link rel="icon" href="${theme.site.icon}">`}${input.code ? raw(input.code.head) : ''}</head><body class="${bodyCls}"><a class="skip" href="#main">Skip to content</a>${hook(r, 'before_header')}${hdr}${hook(
     r,
     'after_header',
   )}${above}<div class="${wrapCls}"><main id="main" class="content" tabindex="-1">${main}</main>${
     r.sidebar &&
     html`<aside class="sidebar${r.sidebar.sticky ? ' sticky' : ''}" aria-label="Sidebar">${sidebar}</aside>`
-  }</div>${hook(r, 'before_footer')}${ftr}${pop}</body></html>`}`;
+  }</div>${hook(r, 'before_footer')}${ftr}${pop}${input.code ? raw(input.code.body) : ''}</body></html>`}`;
 }
 
 /** Open Graph + X card meta. Without explicit og data, a minimal website card from the head. */

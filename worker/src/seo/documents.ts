@@ -43,6 +43,7 @@ export function isDocumentPath(path: string): boolean {
   return (
     path === '/robots.txt' ||
     path === '/llms.txt' ||
+    path === '/ads.txt' ||
     /^\/[a-f0-9]{32}\.txt$/.test(path) ||
     parseSitemapPath(path) !== null ||
     parseFeedPath(path) !== null
@@ -102,6 +103,16 @@ export async function renderDocument(
     if (seo.robotsTxt.trim()) lines.push('', seo.robotsTxt.trim());
     if (seo.sitemap.enabled) lines.push('', `Sitemap: ${origin}/sitemap.xml`);
     return done(`${lines.join('\n')}\n`, TEXT);
+  }
+
+  // ── ads.txt ──
+  if (path === '/ads.txt') {
+    const own = st.code.adsTxt.trim();
+    // Google's own line (its certification authority id is the same for every publisher).
+    const auto = st.code.adsense
+      ? `google.com, ${st.code.adsense.replace(/^ca-/, '')}, DIRECT, f08c47fec0942fa0`
+      : '';
+    return done(own || auto ? `${own || auto}\n` : null, TEXT);
   }
 
   // ── IndexNow key file ──

@@ -6,46 +6,10 @@
 import { walkContent } from '@masterpress/shared/blocks';
 import { analyzeContent, renderTitle } from '@masterpress/shared/seo';
 import * as z from 'zod';
-import type { Scope } from '../oauth/config';
+import { ApiError, def, read, site, type ToolDef } from './kit';
 import { type ContentFormat, contentFromInput, docToMarkdown } from './markdown';
+import { CONTENT_TOOLS, SITE_TOOLS } from './site-tools';
 
-/** Calls the admin API as the connection's user. Throws ApiError on a non-2xx answer. */
-export type ApiCall = <T>(
-  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
-  path: string,
-  opts?: { site?: number; body?: unknown; query?: Record<string, string | number | undefined> },
-) => Promise<T>;
-
-export class ApiError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
-/** A tool's answer: a JSON object (sent as text and as structuredContent), plus optional notes. */
-export interface ToolOutput {
-  data: Record<string, unknown>;
-}
-
-export interface ToolDef {
-  name: string;
-  title: string;
-  description: string;
-  scope: Scope;
-  input: z.ZodObject;
-  annotations: {
-    readOnlyHint: boolean;
-    destructiveHint?: boolean;
-    idempotentHint?: boolean;
-    openWorldHint: boolean;
-  };
-  run(api: ApiCall, args: never): Promise<Record<string, unknown>>;
-}
-
-const site = z.number().int().positive().describe('Site id, from list_sites');
 const postId = z.number().int().positive().describe('Post id');
 const format = z
   .enum(['markdown', 'html', 'json'])
@@ -115,7 +79,7 @@ interface Snippet {
 
 function renderContent(doc: unknown, fmt: ContentFormat): unknown {
   if (fmt === 'json') return doc;
-  if (fmt === 'html') return walkContent(doc).html;
+  if (fmt === 'html') return walkContent(doc, { roundTrip: true }).html;
   return docToMarkdown(doc);
 }
 
@@ -133,6 +97,9 @@ function presentPost(g: PostGet, fmt: ContentFormat, host: string | null) {
     termIds: g.termIds,
     featuredMediaId: p.featuredMediaId,
     parentId: p.parentId,
+    locale: p.locale,
+    commentStatus: p.commentStatus,
+    menuOrder: p.menuOrder,
     authorId: p.authorId,
     wordCount: p.wordCount,
     publishedAt: fromEpoch(p.publishedAt),
@@ -201,15 +168,6 @@ function mergeSeo(existing: Record<string, unknown> | null, s: SeoArgs): Record<
     out.robots = { ...((out.robots as object | undefined) ?? { follow: true }), index: !s.noindex };
   return out;
 }
-
-const def = <S extends z.ZodObject>(
-  d: Omit<ToolDef, 'run' | 'input'> & {
-    input: S;
-    run: (api: ApiCall, args: z.infer<S>) => Promise<Record<string, unknown>>;
-  },
-): ToolDef => d as unknown as ToolDef;
-
-const read = { readOnlyHint: true, openWorldHint: false } as const;
 
 export const TOOLS: ToolDef[] = [
   def({
@@ -493,6 +451,19 @@ export const TOOLS: ToolDef[] = [
         .describe('Category and tag ids, from list_terms'),
       featuredMediaId: z.number().int().positive().optional(),
       parentId: z.number().int().positive().optional().describe('Parent page, for hierarchical types'),
+      locale: z
+        .string()
+        .regex(/^[a-z]{2,3}(-[A-Z]{2})?$/)
+        .nullable()
+        .optional()
+        .describe('Language code when it differs from the site’s (es, pt-BR); its URL gets that prefix'),
+      commentStatus: z.enum(['open', 'closed']).optional(),
+      menuOrder: z.number().int().optional().describe('Sort order, for pages'),
+      publishedAt: isoDate.optional().describe('Backdate a published post'),
+      meta: z
+        .record(z.string().max(100), z.string().max(65_535))
+        .optional()
+        .describe('Custom field values by field name'),
       seo: SeoArgs.optional(),
     }),
     async run(api, a) {
@@ -507,6 +478,11 @@ export const TOOLS: ToolDef[] = [
         termIds: a.termIds ?? [],
         featuredMediaId: a.featuredMediaId,
         parentId: a.parentId,
+        locale: a.locale,
+        commentStatus: a.commentStatus,
+        menuOrder: a.menuOrder,
+        publishedAt: a.publishedAt ? toEpoch(a.publishedAt) : undefined,
+        meta: a.meta,
         scheduledFor: a.scheduledFor ? toEpoch(a.scheduledFor) : undefined,
       };
       if (a.seo) body.seo = mergeSeo(null, a.seo);
@@ -539,6 +515,20 @@ export const TOOLS: ToolDef[] = [
       excerpt: z.string().max(2000).nullable().optional().describe('null clears it'),
       termIds: z.array(z.number().int().positive()).max(200).optional().describe('Replaces all terms'),
       featuredMediaId: z.number().int().positive().nullable().optional().describe('null removes it'),
+      parentId: z.number().int().positive().nullable().optional().describe('Parent page; null = top level'),
+      locale: z
+        .string()
+        .regex(/^[a-z]{2,3}(-[A-Z]{2})?$/)
+        .nullable()
+        .optional()
+        .describe('Language code when it differs from the site’s (es, pt-BR); its URL gets that prefix'),
+      commentStatus: z.enum(['open', 'closed']).optional(),
+      menuOrder: z.number().int().optional().describe('Sort order, for pages'),
+      publishedAt: isoDate.optional().describe('Backdate a published post'),
+      meta: z
+        .record(z.string().max(100), z.string().max(65_535))
+        .optional()
+        .describe('Custom field values by field name'),
       seo: SeoArgs.optional(),
       expectedUpdatedAt: isoDate
         .optional()
@@ -551,8 +541,7 @@ export const TOOLS: ToolDef[] = [
         throw new ApiError(409, 'This post changed since you read it. Read it again before updating.');
       const parsed = a.content !== undefined ? contentFromInput(a.format, a.content) : null;
       const status = a.status ?? p.status;
-      if (status === 'trash')
-        throw new ApiError(409, 'This post is in the trash. Restore it in the admin first.');
+      if (status === 'trash') throw new ApiError(409, 'This post is in the trash. Use restore_post first.');
       const body: Record<string, unknown> = {
         title: a.title ?? p.title,
         content: parsed ? parsed.doc : p.content,
@@ -560,8 +549,12 @@ export const TOOLS: ToolDef[] = [
         slug: a.slug,
         excerpt: a.excerpt === undefined ? (p.excerpt ?? undefined) : (a.excerpt ?? undefined),
         termIds: a.termIds ?? g.termIds,
-        menuOrder: p.menuOrder,
-        commentStatus: p.commentStatus,
+        menuOrder: a.menuOrder ?? p.menuOrder,
+        commentStatus: a.commentStatus ?? p.commentStatus,
+        parentId: a.parentId,
+        locale: a.locale,
+        publishedAt: a.publishedAt ? toEpoch(a.publishedAt) : undefined,
+        meta: a.meta ? { ...g.meta, ...a.meta } : undefined,
         featuredMediaId: a.featuredMediaId,
         scheduledFor:
           status === 'scheduled'
@@ -586,7 +579,7 @@ export const TOOLS: ToolDef[] = [
     name: 'trash_post',
     title: 'Move a post to the trash',
     description:
-      'Moves a post or page to the trash: it goes offline at once. It can be restored from the admin for 30 days, then is deleted for good.',
+      'Moves a post or page to the trash: it goes offline at once. restore_post brings it back for 30 days, then it is deleted for good.',
     scope: 'content:write',
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     input: z.object({ site, id: postId }),
@@ -643,6 +636,8 @@ export const TOOLS: ToolDef[] = [
       return { redirect: out.redirect };
     },
   }),
+  ...CONTENT_TOOLS,
+  ...SITE_TOOLS,
 ];
 
 function savedPost(p: Record<string, unknown>) {

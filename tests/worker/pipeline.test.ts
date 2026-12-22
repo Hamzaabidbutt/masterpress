@@ -111,7 +111,7 @@ describe('public pipeline', () => {
       /style-src 'self' 'sha256-[A-Za-z0-9+/=]+'/,
     );
     expect(first.res.headers.get('content-security-policy')).toContain("default-src 'none'");
-    expect(first.res.headers.get('cache-control')).toBe('public, max-age=60, stale-while-revalidate=600');
+    expect(first.res.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
     expect(first.res.headers.get('etag')).toMatch(/^"[0-9a-f]{24}"$/);
     expect(await stampOf('/')).toMatchObject({ deps: { 'type:post': expect.any(Number) } });
 
@@ -165,7 +165,7 @@ describe('public pipeline', () => {
     expect(touched).toEqual([]);
   });
 
-  it('after an edit: the stored copy is dropped, visitors get the old page once, then the new one', async () => {
+  it('after an edit: the stored copy is dropped, the very next visitor gets the new page', async () => {
     const p = await publish('Edit Me');
     const v1 = await get(p.path);
     expect(v1.body).toContain('<h1 class="entry-title">Edit Me</h1>');
@@ -180,9 +180,9 @@ describe('public pipeline', () => {
     expect(upd.status).toBe(200);
     expect(await env.STORE.head(htmlKey(siteId, p.path))).toBeNull(); // dropped at publish
 
-    const stale = await get(p.path);
-    expect(stale.state).toBe('STALE');
-    expect(stale.body).toContain('Body of Edit Me.');
+    const next = await get(p.path);
+    expect(next.state).toBe('UPDATED');
+    expect(next.body).toContain('A brand new body.');
     const fresh = await get(p.path);
     expect(fresh.state).toBe('HIT');
     expect(fresh.body).toContain('A brand new body.');
@@ -340,7 +340,7 @@ describe('dependency tracking: publishing marks exactly the right pages stale', 
       await Promise.all(pages.map(async (p) => [p, (await stampOf(p))!.deps] as const)),
     );
     const depKeys = (p: string) => Object.keys(deps[p] ?? {}).sort();
-    expect(deps['/about']).toEqual({});
+    expect(depKeys('/about')).toEqual(['type:page']);
     expect(depKeys('/')).toEqual(['type:post']);
     expect(depKeys('/category/news')).toEqual([`term:${news}`]);
     expect(depKeys('/products')).toEqual(['type:product']);
@@ -350,12 +350,16 @@ describe('dependency tracking: publishing marks exactly the right pages stale', 
     const freshness = async () => {
       const v = await siteVersions();
       const out: Record<string, boolean> = {};
-      for (const p of pages) out[p] = isStampFresh((await stampOf(p))!, v);
+      for (const p of pages) {
+        const stamp = await stampOf(p);
+        out[p] = !!stamp && isStampFresh(stamp, v);
+      }
       return out;
     };
     expect(Object.values(await freshness()).every(Boolean)).toBe(true);
 
-    // A product: only the product archive goes stale.
+    // A product: only the product archive goes stale. The stored home page is dropped on every save,
+    // because the saved page may be the one shown there.
     await root.json('POST', '/api/v1/site/posts', {
       type: 'product',
       title: 'Gadget',
@@ -363,7 +367,7 @@ describe('dependency tracking: publishing marks exactly the right pages stale', 
       content: doc('g'),
     });
     expect(await freshness()).toEqual({
-      '/': true,
+      '/': false,
       '/about': true,
       [inNews.path]: true,
       '/category/news': true,
@@ -381,7 +385,7 @@ describe('dependency tracking: publishing marks exactly the right pages stale', 
     expect(f['/about']).toBe(true);
   });
 
-  it('a render-generation bump (theme change) makes every stored page stale; serves stale then refreshes', async () => {
+  it('a render-generation bump (theme change) makes every stored page stale; the next visit rebuilds it', async () => {
     await get('/about'); // the last publish moved cv: one STALE serve re-tags the still-fresh R2 copy
     expect((await get('/about')).state).toBe('HIT');
     await env.DB.prepare(
@@ -392,7 +396,7 @@ describe('dependency tracking: publishing marks exactly the right pages stale', 
     versionStore.observe(siteId, await siteVersions());
     const v = await siteVersions();
     expect(isStampFresh((await stampOf('/about'))!, v)).toBe(false);
-    expect((await get('/about')).state).toBe('STALE');
+    expect((await get('/about')).state).toBe('UPDATED');
     expect((await stampOf('/about'))!.gen).toBe(v.gen);
     expect((await get('/about')).state).toBe('HIT');
   });

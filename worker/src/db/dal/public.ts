@@ -35,8 +35,8 @@ export interface SingleRow extends CardRow {
   parentId: number | null;
   contentHtml: string | null;
   authorBio: string | null;
-  commentStatus: string;
   locale: string | null;
+  commentStatus: 'open' | 'closed';
   translationGroup: number | null;
   /** The author's user id (author archive URL / JSON-LD person). */
   authorId: number;
@@ -63,7 +63,8 @@ const CARD = `p.id, p.type, p.title, p.path, p.excerpt, substr(p.content_text, 1
      FROM post_terms pt JOIN terms t ON t.site_id = pt.site_id AND t.id = pt.term_id
     WHERE pt.site_id = p.site_id AND pt.post_id = p.id AND t.taxonomy = 'category') AS cats`;
 
-const SINGLE_EXTRA = 'p.locale, p.translation_group AS translationGroup, p.author_id AS authorId';
+const SINGLE_EXTRA =
+  'p.locale, p.translation_group AS translationGroup, p.author_id AS authorId, p.comment_status AS commentStatus';
 
 const JOINS = `LEFT JOIN authors a ON a.site_id = p.site_id AND a.user_id = p.author_id
   LEFT JOIN media m ON m.site_id = p.site_id AND m.id = p.featured_media_id`;
@@ -228,7 +229,7 @@ export function publicDal(d: D1Handle, siteId: number) {
     translations: (group: number) =>
       d
         .prepare(
-          `SELECT locale, path FROM posts WHERE site_id = ? AND translation_group = ? AND status = 'published'
+          `SELECT id, locale, path FROM posts WHERE site_id = ? AND translation_group = ? AND status = 'published'
              AND path IS NOT NULL ORDER BY locale LIMIT 30`,
         )
         .bind(siteId, group),
