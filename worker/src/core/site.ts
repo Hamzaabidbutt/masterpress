@@ -73,6 +73,26 @@ export function envLookup(env: { CONFIG: KVNamespace; DB: D1Database }): SiteLoo
   };
 }
 
+const answered = new Set<string>();
+/**
+ * A request that got here proves the domain is routed to this Worker, however that was set up (by the
+ * admin or by hand in the Cloudflare dashboard). Looked at once per host and isolate; writes only the first time.
+ */
+export async function markConnected(db: D1Database, host: string): Promise<void> {
+  if (answered.has(host)) return;
+  if (answered.size > 1000) answered.clear();
+  answered.add(host);
+  try {
+    await db
+      .prepare("UPDATE domains SET status = 'active' WHERE hostname = ? AND status <> 'active'")
+      .bind(host)
+      .run();
+  } catch (e) {
+    answered.delete(host);
+    console.error('domain status', (e as Error).message);
+  }
+}
+
 /**
  * Admin-only: rewrite the KV config for one site (site:<id> + host:<hostname> per domain) and drop
  * hosts that no longer belong to it. Cost: (domains + 1) KV writes per site/domain change.

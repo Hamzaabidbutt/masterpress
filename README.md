@@ -42,7 +42,7 @@ pnpm dev
 
 Open the printed `http://localhost:8787/admin/invite#…` link to choose your password. Sites are
 resolved by hostname; `*.localhost` names (e.g. `demo.localhost:8787`) work without DNS. Give a site
-the domain `demo.localhost` under **Sites & invites** and its public pages are served at
+the domain `demo.localhost` under **Sites & domains** and its public pages are served at
 `http://demo.localhost:8787/`. Media is served through the Worker in local development.
 
 ### Demo content
@@ -50,10 +50,10 @@ the domain `demo.localhost` under **Sites & invites** and its public pages are s
 `seed/` holds two original demo sites as WordPress export files: a blog (_Balcony Harvest_: 12 posts,
 3 pages, categories, tags, a menu) and a small business site (_Alder & Pine Joinery_). To try them:
 
-1. **Network › Create a site**, with a domain such as `garden.localhost`.
-2. **Tools › Import**, choose `seed/blog.xml` (or `seed/business.xml`) and run it.
+1. **Sites & domains › Create a site**, with a domain such as `garden.localhost`.
+2. **Import**, choose `seed/blog.xml` (or `seed/business.xml`) and run it.
 3. **Menus**: assign the imported _Main_ menu to the _Primary_ location.
-4. For the business site, **Appearance › Presets › Business**.
+4. For the business site, **Appearance › Ready-made designs › Business**.
 
 The same files work on a deployed site. They are generated from `seed/content.ts`: edit that, then run
 `pnpm seed` (`pnpm test` fails if the XML is out of date).
@@ -66,25 +66,45 @@ Public pages use **Atlas**, an original builder theme:
   attribute.
 - **Fonts and CSS.** System fonts only, plus one small cached stylesheet.
 
-In the admin:
+**Appearance** opens in its own tab: settings on the left, your real site on the right, changing as you edit.
+Visitors see nothing until you save.
 
-- **Appearance:**
-  - customizer: colours, dark mode, typography, layout, per-type post layouts;
-  - site identity;
-  - header builder: desktop, mobile and drawer rows with five slots each;
-  - footer builder: rows of columns;
-  - sidebars (widget areas), and hooks (content at fixed points).
+- **Look:** logo and identity, colours with dark mode, fonts, widths, ready-made designs (Blog, Business).
+- **Parts:** header (desktop, mobile and drawer rows with five slots each), footer (rows of columns), sidebars
+  with widgets, and content inserted at fixed places. Several can coexist with display conditions; the most
+  specific match wins.
+- **Pages:** the layout of posts, pages, lists and search results.
+- **Your own CSS**, printed after the theme's.
 
-  Several headers, footers and sidebars can coexist with display conditions; the most specific match
-  wins. Changes show in a live preview, which renders a real page of your site, before you save.
-  **Presets** (Blog, Business) apply a complete design in one click.
+**Menus** holds nested menus of pages, posts, categories, archives and custom links. **Settings › Home page**
+picks a static front page and a posts page.
 
-- **Menus:** nested menus of pages, posts, categories, post-type archives and custom links, assigned
-  to theme locations.
-- **Reading:** a static front page and a posts page.
+After a change the next visitor gets the new page: every stored copy knows which version it was made from.
+**Clear cache** in the menu makes every page of a site rebuild on its next visit.
 
-After a change, every page is re-rendered lazily: the next visitor gets the previous copy once, and
-the new one from then on. There is no mass purge and no waiting.
+## Editor
+
+A block editor that fills the screen:
+
+- **Add blocks** with `/`, from the **+** panel, or as whole patterns (hero, features, pros and cons, FAQ …).
+  Blocks: headings, lists, quote, code, image, gallery, video, section, columns, button, divider, space, FAQ,
+  fold-out, callout, table, table of contents, custom HTML.
+- **Arrange them** with the handle beside each block (drag, duplicate, move, delete), or the keyboard.
+- **Block settings** on the right: style, alignment, link options, CSS class and anchor.
+- **Find and replace**, an outline, **Edit as HTML** without losing blocks, revisions, local and server autosave.
+- **Preview** opens in its own tab and follows what you type, at desktop, tablet or phone width.
+- A button without a link or an FAQ without a question can be saved as a draft; publishing names what is missing.
+
+The posts list publishes, unpublishes, trashes, re-files or opens and closes comments on many posts at once, and
+duplicates a post. **Translations** in the editor link the versions of a page in other languages.
+
+## Comments, analytics and ads
+
+- **Comments** (off by default, _Settings › Comments_): a form that works without JavaScript, moderation, replies,
+  and spam checks without outside services. Email addresses are not stored.
+- **Settings › Code & ads:** Google Analytics, Tag Manager, AdSense, your own code for the head and the end of the
+  page, `ads.txt`, and a switch that lets scripts inside Custom HTML blocks run. Pages stay free of JavaScript
+  until one of these is used.
 
 ## SEO
 
@@ -119,7 +139,7 @@ Built in, with no plugin and no extra requests per page view:
 
 ## Tools
 
-- **Import from WordPress** (Admins, _Tools › Import_): export _All content_ from WordPress
+- **Import from WordPress** (Admins, _Import_): export _All content_ from WordPress
   (_Tools › Export_) and choose the file. It is read and converted in your browser, then sent in small
   requests, so a large blog never strains the Worker.
   - Imported: posts, pages, custom post types that exist on the site, categories and tags (with their
@@ -138,7 +158,7 @@ Built in, with no plugin and no extra requests per page view:
 - **Feeds:** RSS 2.0, Atom and JSON Feed for the site (`/feed`, `/feed/atom`, `/feed/json`), every
   category and tag (`/category/news/feed`), every author and every post-type archive. Pages link them for
   discovery. Full text or summaries, item count, or off, in _SEO_ settings.
-- **Backups** (Admins, _Tools › Backups_): a full export of the site's content, settings, menus, SEO data
+- **Backups** (Admins, _Backups_): a full export of the site's content, settings, menus, SEO data
   and redirects as one NDJSON file in your private R2 bucket. It runs in small steps (while the page is
   open, or on the 5-minute cron) and keeps the newest 7. Media files stay in the media bucket. For
   database-level restore points, D1 Time Travel keeps 7 days on the free plan.
@@ -191,7 +211,7 @@ Then finish the steps it prints:
 1. Open the invite link and choose your password.
 2. Attach the media host: R2 › `masterpress-media` › Settings › Custom Domains.
 3. Optional: install the WAF rules (`pnpm waf`, below).
-4. **Network › Create a site** with its domain, and point that domain's DNS at Cloudflare.
+4. **Sites & domains › Create a site** with its domain, and point that domain's DNS at Cloudflare.
 
 Updates, monitoring, backups and restoring are in [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
 
@@ -209,7 +229,7 @@ pnpm deploy
 ```
 
 `pnpm shard add` creates `masterpress-2` (up to `masterpress-10`), binds it as `DB_2` in
-`worker/wrangler.jsonc` and applies the migrations. After the deploy, **Network › Create a site** offers a
+`worker/wrangler.jsonc` and applies the migrations. After the deploy, **Sites & domains › Create a site** offers a
 **Database** choice. Existing sites stay where they are: a site's database is chosen when it is created.
 `--local` adds one for `pnpm dev`; `pnpm shard list` shows what is bound.
 

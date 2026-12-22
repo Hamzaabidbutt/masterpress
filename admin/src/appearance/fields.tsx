@@ -3,6 +3,7 @@ import { RULE_RE } from '@masterpress/theme-atlas/schema';
 import { EditorContent, type JSONContent, useEditor } from '@tiptap/react';
 import { useEffect, useId, useState } from 'react';
 import { Button, Input, Select } from '../components/ui';
+import { LinkDialog } from '../editor/dialogs';
 import { extensions } from '../editor/extensions';
 import type { Conditions } from './model';
 
@@ -197,6 +198,7 @@ export function RichText({
   doc: unknown;
   onChange: (doc: JSONContent) => void;
 }) {
+  const [linking, setLinking] = useState(false);
   const editor = useEditor({
     extensions: extensions('Write something…'),
     content: (doc as JSONContent) ?? EMPTY,
@@ -224,8 +226,7 @@ export function RichText({
                 [
                   'Link',
                   () => {
-                    const href = prompt('Link URL (https://…, /path, mailto:)');
-                    if (href) editor.chain().focus().setLink({ href }).run();
+                    setLinking(true);
                   },
                 ],
                 ['List', () => editor.chain().focus().toggleBulletList().run()],
@@ -238,6 +239,7 @@ export function RichText({
           </div>
         )}
         <EditorContent editor={editor} />
+        {linking && editor && <LinkDialog editor={editor} onClose={() => setLinking(false)} />}
       </div>
     </div>
   );

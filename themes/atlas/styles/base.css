@@ -953,6 +953,7 @@ figcaption {
   padding: 1px 6px;
   border-radius: 99px;
   background: var(--p7);
+  color: var(--p4);
   font-size: 0.85em;
 }
 .comment-form label {

@@ -4,6 +4,7 @@ import { env } from 'cloudflare:workers';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { adminApp } from '../../worker/src/api';
 import { createInvite } from '../../worker/src/auth/invites';
+import worker from '../../worker/src/index';
 import { AdminClient } from './authenticator';
 import { count } from './helpers';
 import { newClient, signUp } from './users';
@@ -145,6 +146,28 @@ describe('email', () => {
 });
 
 describe('connecting a domain', () => {
+  it('counts a domain as connected once a visit arrives on it, and gives the admin its address', async () => {
+    const id = (
+      await owner.client.json<{ site: { id: number } }>('POST', '/api/v1/network/sites', {
+        name: 'By hand',
+        handle: 'by-hand',
+        primaryHostname: 'by-hand.example.com',
+      })
+    ).body.site.id;
+    const origin = async () =>
+      (
+        await owner.client.json<{ sites: Array<{ id: number; origin: string | null }> }>(
+          'GET',
+          '/api/v1/auth/me',
+        )
+      ).body.sites.find((s) => s.id === id)?.origin;
+    expect(await origin()).toBeNull();
+    const ctx = createExecutionContext();
+    await worker.fetch!(new Request('https://by-hand.example.com/') as never, env, ctx);
+    await waitOnExecutionContext(ctx);
+    expect(await origin()).toBe('https://by-hand.example.com');
+  });
+
   const token = { CF_API_TOKEN: 't', CF_ACCOUNT_ID: 'acc' };
   const add = async (client: AdminClient, hostname: string) =>
     client.json<{ status: string; connect: { state: string; reason?: string } }>(

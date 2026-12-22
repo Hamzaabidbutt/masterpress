@@ -219,8 +219,8 @@ function ElementSettings() {
         </div>
       }
     >
-      <div className="grid gap-3 sm:grid-cols-2">
-        <p className="text-xs text-zinc-500 sm:col-span-2">{ELEMENTS[el.type].help}</p>
+      <div className="grid gap-3 @sm:grid-cols-2">
+        <p className="text-xs text-zinc-500 @sm:col-span-2">{ELEMENTS[el.type].help}</p>
         <div className="space-y-1">
           <label htmlFor="el-move" className="block text-sm font-medium text-zinc-700">
             Move to
@@ -276,7 +276,7 @@ function ElementSettings() {
           </>
         )}
         {el.type === 'html' && (
-          <div className="sm:col-span-2">
+          <div className="@sm:col-span-2">
             <RichText
               key={el.id}
               label="Content"
@@ -372,7 +372,7 @@ function RowSettings({
   palette: string[];
 }) {
   return (
-    <div className="grid gap-3 sm:grid-cols-4">
+    <div className="grid gap-3 @sm:grid-cols-2 @2xl:grid-cols-4">
       <NumberField
         label="Height"
         unit="px"
@@ -482,7 +482,7 @@ export function HeaderBuilder({
           })}
         </div>
       )}
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-3 @sm:grid-cols-2 @2xl:grid-cols-3">
         <SelectField
           label="Sticky"
           value={d.sticky}
@@ -572,7 +572,7 @@ export function FooterBuilder({
                     <Zone key={i} path={[r, 'cols', i]} label={`${r} row · column ${i + 1}`} vertical />
                   ))}
                 </div>
-                <div className="grid gap-3 sm:grid-cols-4">
+                <div className="grid gap-3 @sm:grid-cols-2 @2xl:grid-cols-4">
                   <NumberField
                     label="Columns"
                     min={1}
@@ -656,7 +656,7 @@ export function SidebarEditor({
   };
   return (
     <div className="space-y-3">
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid gap-3 @sm:grid-cols-2">
         <TextField
           label="Handle"
           hint="(used by layouts and widget-area elements)"
@@ -708,7 +708,7 @@ export function SidebarEditor({
               </Button>
             </div>
             {open === w.id && (
-              <div className="grid gap-3 border-t border-zinc-100 p-3 sm:grid-cols-2">
+              <div className="grid gap-3 border-t border-zinc-100 p-3 @sm:grid-cols-2">
                 <TextField label="Title" value={w.title} onChange={(v) => setW(i, { ...w, title: v })} />
                 {w.type === 'recent-posts' && (
                   <>
@@ -782,7 +782,7 @@ export function SidebarEditor({
                   />
                 )}
                 {w.type === 'html' && (
-                  <div className="sm:col-span-2">
+                  <div className="@sm:col-span-2">
                     <RichText
                       key={w.id}
                       label="Content"
@@ -848,7 +848,7 @@ export function PartMeta({
   types: string[];
 }) {
   return (
-    <div className="grid gap-3 sm:grid-cols-[2fr_1fr]">
+    <div className="grid gap-3 @sm:grid-cols-[2fr_1fr]">
       <TextField label="Name" value={part.name} onChange={(v) => onChange({ ...part, name: v })} />
       <NumberField
         label="Priority"
@@ -858,7 +858,7 @@ export function PartMeta({
         value={part.priority}
         onChange={(v) => onChange({ ...part, priority: v })}
       />
-      <div className="sm:col-span-2">
+      <div className="@sm:col-span-2">
         <ConditionsEditor
           value={part.conditions}
           types={types}

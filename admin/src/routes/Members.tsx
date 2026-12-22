@@ -4,7 +4,7 @@ import { del, errorMessage, get, post, put } from '../lib/api';
 import { useLoad, useSession } from '../lib/session';
 
 /** Mirrors ROLES in @masterpress/shared/schemas (imported there with zod, which the admin bundle avoids). */
-const ROLES = ['admin', 'editor', 'author', 'contributor'] as const;
+export const ROLES = ['admin', 'editor', 'author', 'contributor'] as const;
 
 interface Member {
   id: number;
@@ -13,6 +13,27 @@ interface Member {
   status: string;
   role: string;
   since: number;
+}
+
+/** A one-time link to copy, or word that it was emailed. */
+export function InviteLink({ url, emailed, text }: { url: string; emailed: boolean; text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <Alert tone="success">
+      {emailed ? 'Sent by email. You can also copy the link:' : text}
+      <span className="mt-2 flex gap-2">
+        <Input readOnly value={url} onFocus={(e) => e.target.select()} aria-label="Invite link" />
+        <Button
+          size="sm"
+          variant="secondary"
+          className="h-9"
+          onClick={() => void navigator.clipboard.writeText(url).then(() => setCopied(true))}
+        >
+          {copied ? 'Copied' : 'Copy'}
+        </Button>
+      </span>
+    </Alert>
+  );
 }
 
 export function InviteBox({
@@ -26,7 +47,7 @@ export function InviteBox({
 }) {
   const [email, setEmail] = useState('');
   const [role, setRole] = useState('author');
-  const [url, setUrl] = useState('');
+  const [link, setLink] = useState<{ url: string; emailed: boolean } | null>(null);
   const [error, setError] = useState('');
   return (
     <form
@@ -34,10 +55,15 @@ export function InviteBox({
       onSubmit={async (e) => {
         e.preventDefault();
         setError('');
-        setUrl('');
+        setLink(null);
         try {
-          const r = await post<{ url: string }>(path, { email, ...(withRole ? { role } : {}), ...extra });
-          setUrl(r.url);
+          setLink(
+            await post<{ url: string; emailed: boolean }>(path, {
+              email,
+              ...(withRole ? { role } : {}),
+              ...extra,
+            }),
+          );
           setEmail('');
         } catch (err) {
           setError(errorMessage(err));
@@ -64,20 +90,9 @@ export function InviteBox({
           </Select>
         </Field>
       )}
-      <Button type="submit">Create invite link</Button>
+      <Button type="submit">Invite</Button>
       {error && <Alert>{error}</Alert>}
-      {url && (
-        <Alert tone="success">
-          Send this one-time link (valid 7 days):
-          <Input
-            readOnly
-            value={url}
-            onFocus={(e) => e.target.select()}
-            className="mt-2"
-            aria-label="Invite link"
-          />
-        </Alert>
-      )}
+      {link && <InviteLink {...link} text="Send this one-time link (valid 7 days):" />}
     </form>
   );
 }

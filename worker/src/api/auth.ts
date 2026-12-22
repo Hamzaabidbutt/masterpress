@@ -563,13 +563,16 @@ authRoutes.post('/invite/password', async (c) => {
 });
 
 // ───────────── signed-in user ─────────────
+const PRIMARY_HOST =
+  "(SELECT hostname FROM domains WHERE site_id = s.id AND status = 'active' ORDER BY is_primary DESC, id LIMIT 1)";
+
 authRoutes.get('/me', requireUser, async (c) => {
   const u = c.get('user')!;
   const db = c.get('cdb');
   const sites = u.isSuperadmin
     ? await db
         .prepare(
-          `SELECT s.id, s.name, s.handle, COALESCE(m.role, 'admin') AS role FROM sites s
+          `SELECT s.id, s.name, s.handle, COALESCE(m.role, 'admin') AS role, ${PRIMARY_HOST} AS host FROM sites s
            LEFT JOIN memberships m ON m.site_id = s.id AND m.user_id = ?
            WHERE s.deleted_at IS NULL ORDER BY s.name LIMIT 500`,
         )
@@ -577,14 +580,17 @@ authRoutes.get('/me', requireUser, async (c) => {
         .all()
     : await db
         .prepare(
-          `SELECT s.id, s.name, s.handle, m.role FROM memberships m JOIN sites s ON s.id = m.site_id
+          `SELECT s.id, s.name, s.handle, m.role, ${PRIMARY_HOST} AS host FROM memberships m JOIN sites s ON s.id = m.site_id
            WHERE m.user_id = ? AND s.deleted_at IS NULL ORDER BY s.name`,
         )
         .bind(u.userId)
         .all();
   return c.json({
     user: { id: u.userId, email: u.email, displayName: u.displayName, isSuperadmin: u.isSuperadmin },
-    sites: sites.results,
+    sites: (sites.results as Array<{ host: string | null }>).map(({ host, ...s }) => ({
+      ...s,
+      origin: host ? `https://${host}` : null,
+    })),
   });
 });
 

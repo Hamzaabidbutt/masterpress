@@ -17,37 +17,55 @@ as the editor.
    ```
 
 3. The app opens a masterPress page in your browser. Sign in with your password or passkey if asked, check the app's name
-   and where it will send you back to, choose **Read only** or **Read and write**, and select **Allow**.
+   and where it will send you back to, choose what it may do, and select **Allow**:
+   - **Whole website:** content, and also menus, logo, header, footer, sidebars, theme, CSS and settings;
+   - **Content only:** posts, pages, media, terms and redirects;
+   - **Read only.**
+
+An app that was connected before the _Whole website_ choice existed keeps the access it had. Disconnect it and
+connect it again to give it more.
 
 There is nothing to copy by hand and no API key: the app gets its own tokens through OAuth. To cut an app off,
 select **Disconnect** on the same account page; it loses access at once.
 
 ## What an app can do
 
-| Tool              | Needs          | What it does                                                                    |
-| ----------------- | -------------- | ------------------------------------------------------------------------------- |
-| `list_sites`      | read           | Your sites and your role on each. Every other tool takes a site id.             |
-| `describe_site`   | read           | Address, language, content types, taxonomies, title template.                   |
-| `list_posts`      | read           | Posts or pages, filtered by type, status or search, with paging.                |
-| `get_post`        | read           | One post with content (Markdown, HTML or the editor's JSON), SEO fields, terms. |
-| `list_terms`      | read           | Categories, tags and other terms, with ids.                                     |
-| `analyze_seo`     | read           | The editor's SEO and readability analysis on a saved post.                      |
-| `list_redirects`  | read           | The site's redirects.                                                           |
-| `list_not_found`  | read           | Addresses visitors asked for that did not exist (404s).                         |
-| `list_media`      | read           | The media library, with URLs and alt text.                                      |
-| `create_post`     | read and write | A new post or page from Markdown, HTML or JSON. A draft unless asked otherwise. |
-| `update_post`     | read and write | Changes only the fields passed; refuses if the post changed since it was read.  |
-| `trash_post`      | read and write | Moves a post to the trash (restorable in the admin for 30 days).                |
-| `create_term`     | read and write | A new category, tag or other term.                                              |
-| `create_redirect` | read and write | A 301/302/307/308 redirect, or a 410 for a page that is gone.                   |
+| Read (every app)                                                | What for                                                |
+| --------------------------------------------------------------- | ------------------------------------------------------- |
+| `list_sites`, `describe_site`                                   | Your sites, their address, language and content types   |
+| `list_posts`, `get_post`, `analyze_seo`                         | Posts and pages, as Markdown, HTML or JSON; SEO reports |
+| `list_terms`, `list_media`, `list_redirects`, `list_not_found`  | Categories and tags, media, redirects, 404s             |
+| `get_site_settings`, `get_theme`, `list_menus`, `list_comments` | How the site is set up now                              |
+| `render_page`                                                   | A page as visitors get it, to check a change            |
 
-Your role still applies on top: a Contributor's app can write drafts but not publish, and an app sees only the
-sites you belong to. Apps cannot manage users, sites, settings, appearance, backups or other apps, and cannot
-upload media.
+| Content (Content only, Whole website)                            | What for                                                |
+| ---------------------------------------------------------------- | ------------------------------------------------------- |
+| `create_post`, `update_post`, `duplicate_post`, `translate_post` | Write. A new post is a draft unless asked otherwise     |
+| `trash_post`, `restore_post`, `delete_post`                      | Trash, back again, or gone for good                     |
+| `bulk_update_posts`                                              | Publish, unpublish, trash or re-file many posts at once |
+| `create_term`, `update_term`, `delete_term`                      | Categories, tags and other terms                        |
+| `create_redirect`, `update_redirect`, `delete_redirects`         | Redirects                                               |
+| `upload_media`, `update_media`, `delete_media`                   | Images from a web address or base64, alt text           |
 
-Content goes in and out as Markdown by default. Blocks Markdown has no syntax for (callouts, FAQs, buttons,
-columns) come out in a readable form; ask for `json` to keep them exactly. Scripts, iframes and other unsafe
-HTML in what an app sends are dropped, as they are in the editor.
+| Site (Whole website)                                                  | What for                                                  |
+| --------------------------------------------------------------------- | --------------------------------------------------------- |
+| `update_site_settings`, `update_seo_settings`                         | Name, tagline, language, logo, favicon, front page, SEO   |
+| `save_menu`, `delete_menu`                                            | Menus and where they show                                 |
+| `update_theme`, `set_custom_css`, `apply_theme_preset`                | Colours, fonts, layout, your own CSS, a ready-made design |
+| `save_theme_part`, `delete_theme_part`                                | Header, footer, sidebar widgets, inserted content         |
+| `set_site_code`                                                       | Analytics, AdSense, code on every page, ads.txt           |
+| `moderate_comments`, `reply_to_comment`, `update_discussion_settings` | Comments                                                  |
+| `save_content_type`, `save_taxonomy`                                  | Custom content types and taxonomies                       |
+| `clear_cache`                                                         | Rebuild every page on its next visit                      |
+
+Your role still applies on top: a Contributor's app can write drafts but not publish, only an Admin's app can
+change the theme, menus or settings, and an app sees only the sites you belong to. No app can manage users, domains,
+backups or other apps.
+
+Content goes in and out as Markdown by default. Ask for `html` or `json` to keep every block exactly: sections,
+columns, FAQs, fold-outs, buttons, galleries, classes and ids survive being read, changed and sent back. Scripts,
+iframes and inline styles are removed. An Admin's app can wrap code that must stay as written in
+`<mp-html>…</mp-html>`.
 
 ## How it works
 
@@ -66,7 +84,7 @@ HTML in what an app sends are dropped, as they are in the editor.
   - Tokens are bound to `https://<admin host>/mcp` (RFC 8707). Access tokens last 1 hour; refresh tokens last
     30 days and change on every use. A refresh token or code presented a second time (after a 30-second grace
     for retries) ends the whole connection. Only SHA-256 hashes of codes, tokens and client secrets are stored.
-  - Scopes: `content:read`, and `content:write` (which includes reading). A read-only app that tries to write
+  - Scopes: `content:read`, `content:write` (includes reading) and `site:manage` (includes both). A read-only app that tries to write
     gets a 403 with `error="insufficient_scope"`, so it can ask you for more.
 - **Tools call the admin API in-process** as the token's user. The request carries the user in a private
   in-memory map keyed by the request object, so nothing from the network can claim it; such requests skip

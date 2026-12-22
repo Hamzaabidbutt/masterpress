@@ -155,9 +155,15 @@ export async function siteChecks(env: SiteEnv, lighthousePort: number | null) {
   }
 
   step('admin: customizer change previews live, then reaches the site on Save');
-  await admin.goto('/admin/appearance');
+  await admin.goto('/admin/customize');
+  const open = async (name: string) => {
+    const back = admin.getByRole('button', { name: 'All settings' });
+    if (await back.isVisible()) await back.click();
+    await admin.getByRole('button', { name: new RegExp(`^${name}`) }).click();
+  };
   const preview = admin.frameLocator('iframe[title="Site preview"]');
   await preview.locator('.site-header').first().waitFor({ timeout: 30_000 });
+  await open('Colours');
   await admin.locator('label:has-text("Accent") input[type=color]').first().fill('#0b6e4f');
   await admin.waitForFunction(
     () => {
@@ -172,10 +178,9 @@ export async function siteChecks(env: SiteEnv, lighthousePort: number | null) {
     process.env.E2E_SHOTS &&
     (await admin.screenshot({ path: `${process.env.E2E_SHOTS}/${name}.png`, fullPage: false }));
   await shot('appearance-customize');
-  await admin.getByRole('tab', { name: 'Header' }).click();
+  await open('Header');
   await admin.getByRole('button', { name: /^Logo/ }).first().click();
   await shot('appearance-header');
-  await admin.getByRole('tab', { name: 'Customize' }).click();
   await admin.getByRole('button', { name: 'Save', exact: true }).click();
   await admin.getByText(/^Saved\./).waitFor();
   const v1 = await visit('/');
@@ -183,10 +188,11 @@ export async function siteChecks(env: SiteEnv, lighthousePort: number | null) {
   await v1.close();
 
   step('admin: a hook with editor content appears on posts');
-  await admin.getByRole('tab', { name: 'Hooks' }).click();
+  await open('Inserted content');
   await admin.getByRole('button', { name: 'Add hook' }).click();
   await admin.getByRole('textbox', { name: 'Content' }).click();
   await admin.keyboard.type('Thanks for reading our robot blog.');
+  await shot('appearance-hook');
   await admin.getByRole('button', { name: 'Save', exact: true }).click();
   await admin.getByText(/^Saved\./).waitFor();
   const v2 = await visit(postPath);
@@ -217,12 +223,13 @@ export async function siteChecks(env: SiteEnv, lighthousePort: number | null) {
 
   step('admin: applying the business preset');
   admin.once('dialog', (d) => void d.accept());
-  await admin.goto('/admin/appearance');
-  await admin.getByRole('tab', { name: 'Presets' }).click();
+  await admin.goto('/admin/customize');
+  await open('Ready-made designs');
   await admin.getByRole('heading', { name: 'Business' }).waitFor();
   await admin
     .locator('section', { has: admin.getByRole('heading', { name: 'Business' }) })
-    .getByRole('button', { name: 'Apply' })
+    .last()
+    .getByRole('button', { name: 'Use this design' })
     .click();
   await admin.getByText('Applied Business.').waitFor();
   const v4 = await visit('/');

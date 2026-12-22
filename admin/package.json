@@ -17,6 +17,7 @@
     "@simplewebauthn/browser": "^14.2.0",
     "@tiptap/extension-highlight": "^3.35.2",
     "@tiptap/extension-image": "^3.35.2",
+    "@tiptap/extension-link": "^3.35.2",
     "@tiptap/extension-subscript": "^3.35.2",
     "@tiptap/extension-superscript": "^3.35.2",
     "@tiptap/extension-table": "^3.35.2",
@@ -24,6 +25,7 @@
     "@tiptap/pm": "^3.35.2",
     "@tiptap/react": "^3.35.2",
     "@tiptap/starter-kit": "^3.35.2",
+    "lucide-react": "^1.94.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "wouter": "^3.13.0"

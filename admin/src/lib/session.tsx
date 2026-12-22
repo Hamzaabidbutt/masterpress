@@ -21,7 +21,13 @@ const SITE_KEY = 'mp.site';
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<Me | null>(null);
   const [loading, setLoading] = useState(true);
-  const [siteId, setSiteId] = useState<number | null>(() => Number(localStorage.getItem(SITE_KEY)) || null);
+  // Preview and appearance tabs name their site in the address, so switching sites elsewhere can't move them.
+  const [siteId, setSiteId] = useState<number | null>(
+    () =>
+      Number(new URLSearchParams(location.search).get('site')) ||
+      Number(localStorage.getItem(SITE_KEY)) ||
+      null,
+  );
 
   const reload = useCallback(async () => {
     try {
@@ -91,5 +97,6 @@ export function useLoad<T>(fn: () => Promise<T>, deps: unknown[]) {
       live = false;
     };
   }, [...deps, tick]);
-  return { ...state, reload: () => setTick((t) => t + 1) };
+  const reload = useCallback(() => setTick((t) => t + 1), []);
+  return { ...state, reload };
 }

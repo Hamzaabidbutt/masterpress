@@ -50,6 +50,7 @@ describe('post preview', () => {
     expect(r.body).toMatchObject({ kind: 'page', status: 200, postStatus: 'draft' });
     expect(r.body.html).toContain('Secret Draft Title');
     expect(r.body.html).toContain('Only visible in preview.');
+    expect(r.body.html).not.toContain('1970'); // a draft has no date yet: shown as if published now
     expect(r.body.html).toMatch(/<header|<nav|<main/); // the real theme chrome around it
   });
 

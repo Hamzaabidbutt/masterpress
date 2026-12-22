@@ -39,16 +39,25 @@ export function Button({
 }
 
 const field =
-  'w-full rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm shadow-xs focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:bg-zinc-100';
+  'rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm shadow-xs focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:bg-zinc-100';
+
+/** Full width and one line high, unless the caller says otherwise (Tailwind's order would ignore the caller). */
+const sized = (className = '', line = true) =>
+  cx(
+    field,
+    !/(^| )(w-|field-sizing)/.test(className) && 'w-full',
+    line && !/(^| )h-/.test(className) && 'h-9',
+    className,
+  );
 
 export const Input = ({ className, ...p }: InputHTMLAttributes<HTMLInputElement>) => (
-  <input {...p} className={cx(field, 'h-9', className)} />
+  <input {...p} className={sized(className)} />
 );
 export const Textarea = ({ className, ...p }: TextareaHTMLAttributes<HTMLTextAreaElement>) => (
-  <textarea {...p} className={cx(field, className)} />
+  <textarea {...p} className={sized(className, false)} />
 );
 export const Select = ({ className, ...p }: SelectHTMLAttributes<HTMLSelectElement>) => (
-  <select {...p} className={cx(field, 'h-9', className)} />
+  <select {...p} className={sized(className)} />
 );
 
 export function Label({
@@ -178,9 +187,11 @@ export function Dialog({
   title,
   onClose,
   children,
+  size = 'lg',
 }: {
   open: boolean;
   title: string;
+  size?: 'sm' | 'lg';
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -201,7 +212,7 @@ export function Dialog({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="w-full max-w-4xl rounded-lg bg-white shadow-xl"
+        className={cx('w-full rounded-lg bg-white shadow-xl', size === 'sm' ? 'max-w-md' : 'max-w-4xl')}
       >
         <header className="flex items-center justify-between border-b border-zinc-200 px-4 py-3">
           <h2 className="font-semibold">{title}</h2>

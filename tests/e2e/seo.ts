@@ -70,13 +70,14 @@ export async function seoChecks(env: SeoEnv) {
   await admin.locator('[data-check="kw-intro"][data-status="good"]').waitFor();
   if (process.env.E2E_SHOTS)
     await admin.screenshot({ path: `${process.env.E2E_SHOTS}/seo-panel.png`, fullPage: true });
+  const extra = await admin.evaluate(() => document.documentElement.scrollHeight - innerHeight);
+  if (extra > 1) throw new Error(`the editor page scrolls ${extra}px past its end`);
   await admin.getByRole('button', { name: 'Update' }).click();
   await admin
     .getByText(/^Published\.|Someone else|must|invalid|Invalid|error/)
     .first()
     .waitFor();
-  const notice = await admin.locator('[role=alert], [role=status]').first().textContent();
-  if (!/^Published\./.test(notice ?? '')) throw new Error(`saving SEO fields failed: ${notice}`);
+  if (!(await admin.getByText(/^Published\./).isVisible())) throw new Error('saving SEO fields failed');
 
   step('public: SEO title, description and JSON-LD graph on the post');
   const post = await fetchFresh(browser, origin, postPath);

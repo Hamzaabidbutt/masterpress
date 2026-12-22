@@ -1,13 +1,13 @@
-/** Settings › Reading: what the home page shows, and how many posts a listing page holds. */
+/** Settings › Home page: what the home page shows, and how many posts a listing page holds. */
 import { useEffect, useState } from 'react';
 import { NumberField } from '../appearance/fields';
 import type { Reading as ReadingSettings } from '../appearance/model';
-import { Alert, Button, Card, PageHeader, Select, Spinner } from '../components/ui';
+import { Alert, Button, Card, Select, Spinner } from '../components/ui';
 import { errorMessage, get, put } from '../lib/api';
 import { useLoad } from '../lib/session';
 import type { PostListItem } from '../lib/types';
 
-export default function Reading() {
+export function ReadingForm() {
   const data = useLoad(
     () =>
       Promise.all([
@@ -56,8 +56,7 @@ export default function Reading() {
     </div>
   );
   return (
-    <div className="max-w-2xl">
-      <PageHeader title="Reading" />
+    <div>
       {notice && (
         <div className="mb-3">
           <Alert tone={notice.tone}>{notice.text}</Alert>

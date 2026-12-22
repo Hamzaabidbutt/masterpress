@@ -74,7 +74,18 @@ export interface WalkResult {
   videos: VideoRef[];
   blockRefs: number[];
   droppedRawHtml: boolean;
+  /** Blocks left out because something is missing (fine in a draft; publishing refuses them). */
+  incomplete: string[];
 }
+
+/** Nothing but empty paragraphs inside. */
+function isBlank(n: JsonNode): boolean {
+  if (!Array.isArray(n.content)) return true;
+  return n.content.every((c: JsonNode) => c?.type === 'paragraph' && !(c.content as unknown[])?.length);
+}
+
+/** Marks a block that still misses something in the editable HTML, so reading it back keeps it. */
+const UNFINISHED = ' data-mp-unfinished';
 
 export class ContentError extends Error {
   constructor(
@@ -164,6 +175,7 @@ class Walker {
   readonly videos: VideoRef[] = [];
   readonly blockRefs: number[] = [];
   droppedRawHtml = false;
+  readonly incomplete: string[] = [];
 
   private readonly maxNodes: number;
   private readonly maxDepth: number;
@@ -197,6 +209,7 @@ class Walker {
       videos: this.videos,
       blockRefs: this.blockRefs,
       droppedRawHtml: this.droppedRawHtml,
+      incomplete: this.incomplete,
     };
   }
 
@@ -336,8 +349,12 @@ class Walker {
         return this.wrap(n, depth, '<section class="mp-faq">', '</section>');
       case 'faqItem': {
         const q = strAttr(a.question, 500).trim();
-        if (!q) this.fail('faqItem requires a question');
-        this.html += `<details class="mp-faq__item"><summary>${escapeHtml(q)}</summary><div class="mp-faq__answer">`;
+        if (!q) {
+          // One that was never filled in loses nothing by being left out.
+          if (!isBlank(n)) this.incomplete.push('An FAQ item’s answer has no question');
+          if (!this.opt.roundTrip) return;
+        }
+        this.html += `<details class="mp-faq__item"${q ? '' : UNFINISHED}><summary>${escapeHtml(q)}</summary><div class="mp-faq__answer">`;
         this.textParts.push(q, '\n');
         const answer = this.childrenText(n, depth).trim();
         this.html += '</div></details>';
@@ -351,7 +368,12 @@ class Walker {
       case 'button': {
         const href = sanitizeUrl(a.href);
         const label = strAttr(a.label, 200);
-        if (!href || !label) this.fail('button requires a safe href and a label');
+        if (!href || !label) {
+          this.incomplete.push(label ? `The button “${label}” has no link` : 'A button has no text');
+          if (this.opt.roundTrip)
+            this.html += `<p class="mp-button-wrap"${UNFINISHED}><a class="mp-button mp-button--${oneOf(a.variant, BUTTON_VARIANTS) ?? 'primary'}"${href ? ` href="${escapeHtml(href)}"` : ''}>${escapeHtml(label)}</a></p>`;
+          return;
+        }
         const variant = oneOf(a.variant, BUTTON_VARIANTS) ?? 'primary';
         const internal = this.trackLink(href);
         const blank = a.target === '_blank';

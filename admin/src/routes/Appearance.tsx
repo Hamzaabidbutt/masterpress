@@ -1,11 +1,28 @@
 /**
- * Appearance: customizer, site identity, header/footer/sidebar/hook builders and presets, with a live
- * preview of the draft. Nothing reaches the public site until Save; each saved change re-renders the
- * site's pages lazily (the next visitor gets the old copy once, then the new one).
+ * Appearance, in its own tab: settings on the left, the real site on the right, showing the draft as it
+ * changes. Nothing reaches visitors until Save.
  */
+import {
+  ArrowLeft,
+  ChevronRight,
+  CodeXml,
+  Fingerprint,
+  Gauge,
+  LayoutGrid,
+  type LucideIcon,
+  Newspaper,
+  Palette,
+  PanelBottom,
+  PanelRight,
+  PanelTop,
+  Puzzle,
+  Ruler,
+  Sparkles,
+  Type,
+} from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { FooterBuilder, HeaderBuilder, HookEditor, PartMeta, SidebarEditor } from '../appearance/builder';
-import { CustomizerForm, IdentityForm } from '../appearance/Customize';
+import { CustomizerForm, type CustomizerSection, IdentityForm } from '../appearance/Customize';
 import {
   type AppearanceData,
   describeConditions,
@@ -19,21 +36,51 @@ import {
   samePart,
 } from '../appearance/model';
 import { type Draft, Preview } from '../appearance/Preview';
-import { Alert, Button, Card, cx, PageHeader, Spinner } from '../components/ui';
+import { attempt, toast } from '../components/toast';
+import { Alert, Button, Card, cx, Spinner } from '../components/ui';
 import { del, errorMessage, get, post, put } from '../lib/api';
 import { useLoad } from '../lib/session';
 import type { PostType } from '../lib/types';
 
-const TABS = [
-  ['customize', 'Customize'],
-  ['identity', 'Site identity'],
-  ['header', 'Header'],
-  ['footer', 'Footer'],
-  ['sidebar', 'Sidebars'],
-  ['hook', 'Hooks'],
-  ['presets', 'Presets'],
-] as const;
-type Tab = (typeof TABS)[number][0];
+const SECTIONS: Array<[string, Array<[string, string, string, LucideIcon]>]> = [
+  [
+    'Look',
+    [
+      ['identity', 'Logo & site identity', 'Logo, icon, tagline, social profiles', Fingerprint],
+      ['colors', 'Colours', 'Palette, links, buttons, dark mode', Palette],
+      ['type', 'Fonts', 'Text and heading fonts, sizes', Type],
+      ['layout', 'Widths & spacing', 'Page width, gaps, corners', Ruler],
+      ['presets', 'Ready-made designs', 'Start again from a finished look', Sparkles],
+    ],
+  ],
+  [
+    'Parts',
+    [
+      ['header', 'Header', 'Logo, menu, buttons', PanelTop],
+      ['footer', 'Footer', 'Columns, widgets, copyright', PanelBottom],
+      ['sidebar', 'Sidebars', 'Widgets next to your content', PanelRight],
+      ['hook', 'Inserted content', 'A banner or note at fixed places', Puzzle],
+    ],
+  ],
+  [
+    'Pages',
+    [
+      ['single', 'Posts & pages', 'Title, image, author box, related posts', Newspaper],
+      ['archive', 'Lists & search', 'Blog, categories, search results', LayoutGrid],
+    ],
+  ],
+  [
+    'More',
+    [
+      ['css', 'Your own CSS', 'Fine-tune anything', CodeXml],
+      ['speed', 'Speed', 'Loading links ahead', Gauge],
+    ],
+  ],
+];
+const TITLE = Object.fromEntries(SECTIONS.flatMap(([, l]) => l.map(([k, t]) => [k, t])));
+/** Builders need more room than plain settings. */
+const WIDE = ['header', 'footer', 'sidebar', 'hook'];
+const isPart = (s: string): s is PartKind => WIDE.includes(s);
 
 const load = () =>
   Promise.all([get<AppearanceData>('/site/appearance'), get<{ types: PostType[] }>('/site/types')]).then(
@@ -140,11 +187,14 @@ function PartsTab({
 
 export default function Appearance() {
   const data = useLoad(load, []);
-  const [tab, setTab] = useState<Tab>('customize');
+  const [section, setSection] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [showPreview, setShowPreview] = useState(true);
+  /** On small screens the settings and the preview take turns. */
+  const [preview, setPreview] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
+  useEffect(() => {
+    document.title = 'Appearance';
+  }, []);
 
   useEffect(() => {
     if (data.data)
@@ -175,8 +225,7 @@ export default function Appearance() {
     return () => removeEventListener('beforeunload', warn);
   }, [isDirty]);
 
-  if (data.loading && !draft) return <Spinner />;
-  if (data.error) return <Alert>{errorMessage(data.error)}</Alert>;
+  if (data.error && !draft) return <Alert>{errorMessage(data.error)}</Alert>;
   if (!draft || !saved) return <Spinner />;
 
   const types = saved.types.map((t) => t.name);
@@ -196,8 +245,7 @@ export default function Appearance() {
 
   const save = async () => {
     setBusy(true);
-    setNotice(null);
-    try {
+    await attempt(async () => {
       if (dirty.customizer) await put('/site/appearance/customizer', draft.customizer);
       if (dirty.identity) await put('/site/appearance/identity', draft.identity);
       for (const p of dirty.removed) await del(`/site/appearance/parts/${p.id}`);
@@ -205,14 +253,10 @@ export default function Appearance() {
         if (p.id < 0) await post('/site/appearance/parts', forSave(p));
         else await put(`/site/appearance/parts/${p.id}`, forSave(p));
       }
-      setNotice({ tone: 'success', text: 'Saved. Pages update as they are next visited.' });
-      data.reload();
-    } catch (e) {
-      setNotice({ tone: 'error', text: errorMessage(e) });
-      data.reload();
-    } finally {
-      setBusy(false);
-    }
+      toast('Saved. Your site now looks like this.');
+    });
+    data.reload();
+    setBusy(false);
   };
 
   const applyPreset = async (name: string, label: string) => {
@@ -223,130 +267,146 @@ export default function Appearance() {
     )
       return;
     setBusy(true);
-    try {
-      await post(`/site/appearance/presets/${name}/apply`);
-      setNotice({ tone: 'success', text: `Applied ${label}.` });
+    if (await attempt(() => post(`/site/appearance/presets/${name}/apply`), `Applied ${label}.`))
       data.reload();
-    } catch (e) {
-      setNotice({ tone: 'error', text: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+    setBusy(false);
   };
 
   return (
-    <div className="flex h-[calc(100vh-4rem)] min-h-0 flex-col">
-      <PageHeader
-        title="Appearance"
-        actions={
-          <>
-            {saved.origin && (
-              <a
-                href={saved.origin}
-                target="_blank"
-                rel="noreferrer"
-                className="self-center text-sm text-blue-700 underline"
-              >
-                View site
-              </a>
-            )}
-            <Button variant="ghost" onClick={() => setShowPreview((v) => !v)} aria-pressed={showPreview}>
-              {showPreview ? 'Hide preview' : 'Show preview'}
-            </Button>
-            <Button
-              variant="secondary"
-              disabled={!isDirty || busy}
-              onClick={() =>
-                setDraft({ customizer: saved.customizer, identity: saved.identity, parts: saved.parts })
-              }
+    <div className="flex h-dvh flex-col bg-white">
+      <header className="flex flex-wrap items-center gap-2 border-b border-zinc-200 px-3 py-2">
+        <h1 className="font-semibold">Appearance</h1>
+        <span role="status" className="text-sm text-zinc-500">
+          {busy ? 'Saving…' : isDirty ? 'Unsaved changes' : ''}
+        </span>
+        <div className="ml-auto flex items-center gap-1.5">
+          <Button size="sm" variant="ghost" className="lg:hidden" onClick={() => setPreview(!preview)}>
+            {preview ? 'Settings' : 'Preview'}
+          </Button>
+          {saved.origin && (
+            <a
+              href={saved.origin}
+              target="_blank"
+              rel="noreferrer"
+              className="px-2 text-sm text-blue-700 hover:underline max-sm:hidden"
             >
-              Discard
-            </Button>
-            <Button onClick={() => void save()} disabled={!isDirty || busy}>
-              {busy ? 'Saving…' : 'Save'}
-            </Button>
-          </>
-        }
-      />
-      {notice && (
-        <div className="mb-3">
-          <Alert tone={notice.tone}>{notice.text}</Alert>
-        </div>
-      )}
-      <div
-        className={cx(
-          'grid min-h-0 flex-1 gap-4',
-          showPreview && 'xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]',
-        )}
-      >
-        <div className="min-h-0 overflow-y-auto pr-1">
-          <div
-            role="tablist"
-            aria-label="Appearance sections"
-            className="mb-4 flex flex-wrap gap-1 border-b border-zinc-200"
+              View site
+            </a>
+          )}
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={!isDirty || busy}
+            onClick={() =>
+              setDraft({ customizer: saved.customizer, identity: saved.identity, parts: saved.parts })
+            }
           >
-            {TABS.map(([k, l]) => (
-              <button
-                key={k}
-                type="button"
-                role="tab"
-                aria-selected={tab === k}
-                onClick={() => setTab(k)}
-                className={cx(
-                  '-mb-px border-b-2 px-3 py-2 text-sm',
-                  tab === k
-                    ? 'border-zinc-900 font-medium'
-                    : 'border-transparent text-zinc-600 hover:text-zinc-900',
-                )}
-              >
-                {l}
-              </button>
-            ))}
-          </div>
-          <div role="tabpanel" aria-label={TABS.find((t) => t[0] === tab)?.[1]}>
-            {tab === 'customize' && (
-              <CustomizerForm
-                value={draft.customizer}
-                types={types}
-                sidebars={sidebars}
-                onChange={(customizer) => setDraft({ ...draft, customizer })}
-              />
-            )}
-            {tab === 'identity' && (
-              <IdentityForm
-                value={draft.identity}
-                onChange={(identity) => setDraft({ ...draft, identity })}
-              />
-            )}
-            {(tab === 'header' || tab === 'footer' || tab === 'sidebar' || tab === 'hook') && (
-              <PartsTab key={tab} kind={tab} draft={draft} setParts={setParts} env={env} types={types} />
-            )}
-            {tab === 'presets' && (
-              <div className="grid gap-3 sm:grid-cols-2">
-                {saved.presets.map((p) => (
-                  <Card key={p.name} title={p.label}>
-                    <p className="mb-3 text-sm text-zinc-600">{p.description}</p>
-                    <Button
-                      variant="secondary"
-                      disabled={busy || isDirty}
-                      onClick={() => void applyPreset(p.name, p.label)}
-                    >
-                      Apply
-                    </Button>
-                  </Card>
-                ))}
-                {isDirty && (
-                  <p className="text-sm text-zinc-500 sm:col-span-2">Save or discard your changes first.</p>
+            Discard
+          </Button>
+          <Button size="sm" onClick={() => void save()} disabled={!isDirty || busy}>
+            Save
+          </Button>
+        </div>
+      </header>
+      <div className="flex min-h-0 flex-1">
+        <aside
+          aria-label="Settings"
+          className={cx(
+            '@container relative min-h-0 w-full shrink-0 overflow-y-auto border-r border-zinc-200 bg-zinc-50 lg:block',
+            section && isPart(section) ? 'lg:w-[42rem] lg:max-w-1/2' : 'lg:w-96',
+            preview && 'hidden',
+          )}
+        >
+          {!section ? (
+            <nav aria-label="Appearance sections" className="space-y-4 p-3">
+              {SECTIONS.map(([group, list]) => (
+                <div key={group}>
+                  <h2 className="px-1 pb-1 text-xs font-medium text-zinc-500">{group}</h2>
+                  <div className="divide-y divide-zinc-100 overflow-hidden rounded-lg border border-zinc-200 bg-white">
+                    {list.map(([k, title, help, Icon]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => setSection(k)}
+                        className="flex w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-zinc-50"
+                      >
+                        <Icon className="size-4 shrink-0 text-zinc-500" aria-hidden />
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-sm font-medium">{title}</span>
+                          <span className="block truncate text-xs text-zinc-500">{help}</span>
+                        </span>
+                        <ChevronRight className="size-4 text-zinc-400" aria-hidden />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+              <p className="px-1 text-xs text-zinc-500">
+                Changes show in the preview at once. Visitors see them after you save.
+              </p>
+            </nav>
+          ) : (
+            <section aria-label={TITLE[section]}>
+              <div className="sticky top-0 z-10 flex items-center gap-1 border-b border-zinc-200 bg-zinc-50 px-2 py-1.5">
+                <button
+                  type="button"
+                  aria-label="All settings"
+                  title="All settings"
+                  onClick={() => setSection(null)}
+                  className="inline-flex size-8 items-center justify-center rounded-md hover:bg-zinc-200"
+                >
+                  <ArrowLeft className="size-4" />
+                </button>
+                <h2 className="text-sm font-semibold">{TITLE[section]}</h2>
+              </div>
+              <div className="p-3">
+                {section === 'identity' ? (
+                  <IdentityForm
+                    value={draft.identity}
+                    onChange={(identity) => setDraft({ ...draft, identity })}
+                  />
+                ) : isPart(section) ? (
+                  <PartsTab
+                    key={section}
+                    kind={section}
+                    draft={draft}
+                    setParts={setParts}
+                    env={env}
+                    types={types}
+                  />
+                ) : section === 'presets' ? (
+                  <div className="space-y-3">
+                    {isDirty && <Alert tone="info">Save or discard your changes first.</Alert>}
+                    {saved.presets.map((p) => (
+                      <Card key={p.name} title={p.label}>
+                        <p className="mb-3 text-sm text-zinc-600">{p.description}</p>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={busy || isDirty}
+                          onClick={() => void applyPreset(p.name, p.label)}
+                        >
+                          Use this design
+                        </Button>
+                      </Card>
+                    ))}
+                  </div>
+                ) : (
+                  <CustomizerForm
+                    section={section as CustomizerSection}
+                    value={draft.customizer}
+                    types={types}
+                    sidebars={sidebars}
+                    onChange={(customizer) => setDraft({ ...draft, customizer })}
+                  />
                 )}
               </div>
-            )}
-          </div>
-        </div>
-        {showPreview && (
-          <div className="hidden min-h-0 xl:block">
-            <Preview draft={draft} />
-          </div>
-        )}
+            </section>
+          )}
+        </aside>
+        <main className={cx('min-w-0 flex-1 lg:block', !preview && 'hidden')} aria-label="Preview">
+          <Preview draft={draft} />
+        </main>
       </div>
     </div>
   );

@@ -2,7 +2,7 @@ import type { Role } from '@masterpress/shared/schemas';
 
 export interface Me {
   user: { id: number; email: string; displayName: string; isSuperadmin: boolean };
-  sites: Array<{ id: number; name: string; handle: string; role: Role }>;
+  sites: Array<{ id: number; name: string; handle: string; role: Role; origin: string | null }>;
 }
 export interface PostType {
   name: string;

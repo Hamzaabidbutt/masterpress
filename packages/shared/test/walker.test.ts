@@ -174,6 +174,37 @@ describe('HTML written by people and AI apps', () => {
     expect(html(fromHtml(twice).doc)).toBe(once);
   });
 
+  it('names unfinished blocks, leaves them off the page and keeps them in the HTML view', () => {
+    const doc = {
+      type: 'doc',
+      content: [
+        { type: 'button', attrs: { label: 'Go', href: '', variant: 'primary' } },
+        { type: 'button', attrs: { label: '', href: '/x', variant: 'primary' } },
+        {
+          type: 'faq',
+          content: [
+            { type: 'faqItem', attrs: { question: '' }, content: [{ type: 'paragraph' }] },
+            {
+              type: 'faqItem',
+              attrs: { question: '' },
+              content: [{ type: 'paragraph', content: [{ type: 'text', text: 'So' }] }],
+            },
+          ],
+        },
+      ],
+    };
+    const out = walkContent(doc);
+    expect(out.incomplete).toEqual([
+      'The button “Go” has no link',
+      'A button has no text',
+      'An FAQ item’s answer has no question',
+    ]);
+    expect(out.html).not.toMatch(/<a|<summary/);
+    const back = fromHtml(html(doc)).doc as typeof doc;
+    expect(back.content.map((n) => n.type)).toEqual(['button', 'button', 'faq']);
+    expect(walkContent(back).incomplete).toEqual(out.incomplete);
+  });
+
   it('never lets markup through that could run code', () => {
     const { doc: d } = fromHtml(
       '<section onclick="x()" class="a&quot;onload=x"><details ontoggle="x()"><summary>S<script>x()</script></summary><p style="x">T</p></details><script>alert(1)</script><iframe src="https://evil.example"></iframe></section>',

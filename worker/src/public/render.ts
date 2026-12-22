@@ -217,6 +217,8 @@ export async function renderPath(
           title: preview.title ?? row.title,
           excerpt: preview.excerpt ?? row.excerpt,
           contentHtml: preview.contentHtml ?? row.contentHtml,
+          // A draft has no date yet: show the one it would get now.
+          publishedAt: row.publishedAt || clock.now(),
         },
       };
     }

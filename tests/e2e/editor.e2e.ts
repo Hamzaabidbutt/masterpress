@@ -1,8 +1,8 @@
 /**
  * End-to-end editor flow against a real `wrangler dev` (local D1/R2/KV in a throwaway directory):
- * invite → password account → passkey added from Account (CDP virtual authenticator) → create site → write a post with a heading
- * and an uploaded image (encoded to AVIF/WebP in the browser) → publish → reload → sign out → wrong then right password, passkey
- * sign-in; then the Phase 3 public-site and appearance checks in ./site.ts (zero JS, axe, keyboard and
+ * invite → password account → passkey added from Account (CDP virtual authenticator) → create site → write a post with the "/" menu,
+ * blocks and an uploaded image (encoded to AVIF/WebP in the browser), HTML view, live preview tab → publish → reload → sign out → wrong then right password, passkey
+ * sign-in; comments, settings, bulk actions (e2e/manage.ts); then the Phase 3 public-site and appearance checks in ./site.ts (zero JS, axe, keyboard and
  * no-JS menus, customizer/hooks/menus/presets reaching the site, Lighthouse), the SEO flows (e2e/seo.ts) and the
  * Phase 5 tools (e2e/tools.ts: WordPress import, search, feeds, backups, links, usage) and the Phase 6 demo
  * content (e2e/demo.ts: seed/*.xml imported into two new sites, Lighthouse on its pages), then an AI app connecting
@@ -19,6 +19,7 @@ import path from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { buildInvite } from '../../scripts/lib/invite-sql';
 import { demoChecks } from './demo';
+import { manageChecks } from './manage';
 import { mcpChecks } from './mcp';
 import { seoChecks } from './seo';
 import { siteChecks } from './site';
@@ -95,6 +96,10 @@ function step(name: string) {
   console.log(`  • ${name}`);
 }
 
+const shot = async (p: import('playwright').Page, name: string) => {
+  if (process.env.E2E_SHOTS) await p.screenshot({ path: `${process.env.E2E_SHOTS}/${name}.png` });
+};
+
 const E2E_EMAIL = 'e2e-admin@example.com';
 const E2E_PASSWORD = 'e2e correct horse battery';
 
@@ -119,6 +124,7 @@ async function main() {
     ],
     { cwd: WORKER, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CI: '1' } },
   );
+  process.on('exit', () => dev.kill('SIGTERM')); // also after an error outside the steps below
   let devLog = '';
   dev.stdout?.on('data', (d) => (devLog += d));
   dev.stderr?.on('data', (d) => (devLog += d));
@@ -129,6 +135,7 @@ async function main() {
     await waitForHealth(dev);
     const ctx = await browser.newContext({ baseURL: BASE });
     const page = await ctx.newPage();
+    page.setDefaultTimeout(15_000);
     page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
     page.on('console', (m) => {
       if (m.type() === 'error' && /Content Security Policy|Refused to/i.test(m.text()))
@@ -157,47 +164,98 @@ async function main() {
     await page.getByRole('button', { name: 'Create account' }).click();
     await page.getByText('You are not a member of any site yet.').waitFor();
 
-    step('creating a site');
-    await page.getByRole('link', { name: 'Sites & invites' }).click();
+    step('creating a site (its domain is added and explained)');
+    await page.getByRole('link', { name: 'Sites & domains' }).click();
     await page.fill('#s-name', 'E2E Blog');
-    await page.fill('#s-handle', 'e2e-blog');
     await page.fill('#s-host', 'blog.localhost');
     await page.getByRole('button', { name: 'Create site' }).click();
-    await page.getByRole('cell', { name: 'E2E Blog' }).waitFor();
+    const siteDialog = page.getByRole('dialog', { name: 'E2E Blog' });
+    await siteDialog.getByText('Custom domain.').waitFor();
+    await shot(page, 'site-domains');
+    await siteDialog.getByRole('button', { name: 'Close' }).click();
+    await page.getByRole('cell', { name: 'E2E Blog', exact: true }).waitFor();
+
+    step('the menu folds to icons and stays folded');
+    await page.getByRole('button', { name: 'Collapse the menu' }).click();
+    await page.reload();
+    await page.getByRole('button', { name: 'Open the menu' }).waitFor();
+    await page.getByRole('link', { name: 'Dashboard' }).click();
+    await page.getByRole('heading', { name: 'E2E Blog' }).waitFor();
+    await shot(page, 'dashboard-folded');
+    await page.getByRole('button', { name: 'Open the menu' }).click();
+    await shot(page, 'dashboard');
 
     step('writing a post');
     await page.goto('/admin/new/post');
     await page.fill('#title', 'Hello from Playwright');
     const body = page.getByRole('textbox', { name: 'Content' });
+    const slash = async (text: string, name: string) => {
+      await page.keyboard.type(`/${text}`);
+      await page
+        .getByRole('listbox', { name: 'Add a block' })
+        .getByRole('option', { name, exact: false })
+        .first()
+        .waitFor();
+      if (text === 'head') await shot(page, 'editor-slash');
+      await page.keyboard.press('Enter');
+    };
     await body.click();
     await page.keyboard.type('An opening paragraph written by a robot.');
     await page.keyboard.press('Enter');
-    await page.getByRole('button', { name: 'Heading 2' }).click();
+    await slash('head', 'Heading 2');
     await page.keyboard.type('A section');
     await page.keyboard.press('Enter');
 
     step('uploading an image (browser-side AVIF/WebP encode) and inserting it');
-    await page.getByRole('button', { name: 'Image', exact: true }).click();
+    await slash('image', 'Image');
     const dialog = page.getByRole('dialog', { name: 'Choose an image' });
     await dialog
       .locator('input[type=file]')
       .setInputFiles({ name: 'Gradient Test.png', mimeType: 'image/png', buffer: png(700, 400) });
-    await dialog
-      .getByRole('button', { name: /gradient-test|Gradient Test/i })
-      .first()
-      .click({ timeout: 60_000 });
+    await dialog.getByRole('button', { name: 'Add image' }).click({ timeout: 60_000 });
     await body.locator('img').waitFor();
 
-    step('previewing the unpublished new post (saves a draft, opens the preview in the theme)');
-    await page.getByRole('button', { name: 'Preview', exact: true }).click();
-    const preview = page.getByRole('dialog', { name: 'Preview' });
+    step('adding blocks from the panel: FAQ, columns, a button');
+    await body.getByText('An opening paragraph written by a robot.').click();
+    await page.keyboard.press('End');
+    await page.getByRole('button', { name: 'Add a block', exact: true }).click();
+    const panel = page.getByRole('complementary', { name: 'Add and navigate' });
+    await panel.getByRole('button', { name: /^FAQ/ }).click();
+    await body.getByRole('textbox', { name: 'Question' }).first().fill('Can robots write?');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('This one can.');
+    await body.getByText('An opening paragraph written by a robot.').click();
+    await panel.getByRole('button', { name: /^2 columns/ }).click();
+    await page.keyboard.type('Left side');
+    await shot(page, 'editor-blocks');
+    await panel.getByRole('tab', { name: 'Outline' }).click();
+    await panel.getByRole('button', { name: /A section/ }).waitFor();
+    await panel.getByRole('button', { name: 'Close panel' }).click();
+
+    step('editing the same post as HTML and coming back');
+    await page.getByRole('button', { name: 'More', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit as HTML' }).click();
+    const code = page.getByRole('textbox', { name: 'HTML of this post' });
+    const html = await code.inputValue();
+    if (!html.includes('Can robots write?') || !html.includes('Left side'))
+      problems.push('the HTML view lacks blocks of the post');
+    await code.fill(`${html}\n<details><summary>More from the robot</summary><p>Folded words.</p></details>`);
+    await page.getByRole('button', { name: 'Back to blocks' }).click();
+    await body.getByText('Folded words.').waitFor();
+
+    step('previewing the unpublished new post in its own tab (saves a draft first)');
+    const [preview] = await Promise.all([
+      ctx.waitForEvent('page'),
+      page.getByRole('button', { name: 'Preview', exact: true }).click(),
+    ]);
     await preview.getByText(/not visible to the public/).waitFor();
-    const shown = page.frameLocator('iframe[title="Post preview"]');
+    const shown = preview.frameLocator('iframe[title="Post preview"]');
     await shown.getByRole('heading', { name: 'Hello from Playwright' }).first().waitFor();
     await shown.getByText('A section').waitFor();
+    await shown.getByText('Can robots write?').waitFor();
+    await shot(preview, 'preview-tab');
     await preview.getByRole('button', { name: 'Mobile' }).click();
-    await preview.getByRole('button', { name: 'Close preview' }).click();
-    await preview.waitFor({ state: 'detached' });
+    await page.waitForURL(/\/admin\/edit\/\d+$/);
     const draftId = Number(/\/admin\/edit\/(\d+)$/.exec(page.url())?.[1]);
     if (!draftId) problems.push('preview of a new post did not save a draft');
     const probe = await ctx.newPage();
@@ -205,20 +263,33 @@ async function main() {
     await probe.close();
     if (live?.status() === 200) problems.push('the draft was publicly reachable before publishing');
 
-    step('previewing unsaved edits');
-    // Click inside the first paragraph (the middle of the editor would select the image and typing would replace it).
+    step('the preview tab follows unsaved edits as they are typed');
+    await preview.getByText(/follows the editor/).waitFor();
     await body.getByText('An opening paragraph written by a robot.').click();
     await page.keyboard.press('End');
     await page.keyboard.type(' Unsaved extra words.');
-    await page.getByRole('button', { name: 'Preview', exact: true }).click();
-    await page.frameLocator('iframe[title="Post preview"]').getByText('Unsaved extra words.').waitFor();
-    await page.getByRole('button', { name: 'Close preview' }).click();
+    await shown.getByText('Unsaved extra words.').waitFor();
+    await preview.close();
+
+    step('an unfinished block is named instead of vanishing from the published post');
+    await body.getByText('An opening paragraph written by a robot.').click();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Enter');
+    await slash('button', 'Button');
+    await page.getByRole('button', { name: 'Publish', exact: true }).click();
+    await page.getByText(/Finish or remove these blocks/).waitFor();
+    await body.getByRole('textbox', { name: 'Button text' }).fill('Read on');
+    await page.getByRole('tab', { name: 'Block', exact: true }).click();
+    await page.getByRole('button', { name: 'Delete block' }).click();
+    await body.getByRole('textbox', { name: 'Button text' }).waitFor({ state: 'detached' });
 
     step('publishing');
-    await page.getByRole('button', { name: 'Publish' }).click();
+    await page.getByRole('tab', { name: 'Post', exact: true }).click();
+    await page.getByRole('button', { name: 'Publish', exact: true }).click();
     await page.getByText(/^Published\./).waitFor();
-    await page.waitForURL(/\/admin\/edit\/\d+$/);
+    await shot(page, 'editor-published');
     await page.getByText('/hello-from-playwright').first().waitFor();
+    await shot(page, 'editor-published');
 
     const postId = Number(/\/admin\/edit\/(\d+)$/.exec(page.url())?.[1]);
 
@@ -230,6 +301,8 @@ async function main() {
       throw new Error(`unexpected image src ${src}`);
     if ((await page.locator('#title').inputValue()) !== 'Hello from Playwright')
       throw new Error('title lost');
+
+    await manageChecks({ browser, admin: page, origin: `http://blog.localhost:${PORT}`, postId, step, shot });
 
     // Phase 3: the public site and the appearance admin (Lighthouse needs Chromium's debugging port).
     const lhPort = process.env.E2E_LIGHTHOUSE === '0' ? null : 9333;
@@ -268,6 +341,7 @@ async function main() {
     } finally {
       await lhBrowser2?.close();
     }
+    await page.goto('/admin/');
     await page.locator('#site-switch').selectOption({ label: 'E2E Blog' });
     for (const [name, s] of Object.entries(scores)) {
       console.log(`    lighthouse ${name}: ${JSON.stringify(s)}`);
@@ -302,6 +376,8 @@ async function main() {
     if (problems.length) throw new Error(`Browser problems:\n${problems.join('\n')}`);
     console.log('e2e: editor and site flows passed');
   } catch (e) {
+    const open = browser.contexts().flatMap((c) => c.pages());
+    for (const [i, p] of open.entries()) await shot(p, `failed-${i}`).catch(() => undefined);
     console.error(devLog.split('\n').slice(-40).join('\n'));
     if (problems.length) console.error(problems.join('\n'));
     throw e;

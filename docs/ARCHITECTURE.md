@@ -983,7 +983,7 @@ Still open (not blocking; config only):
    `users.password_hash` and `password_changed_at`. Why PBKDF2 at 20,000 iterations and not OWASP's 600,000:
    Workers cap PBKDF2 at 100,000 and the free plan gives 10 ms of CPU per request (100,000 ≈ 13 ms in
    measurement). The shortfall is covered by a server-side pepper (the hash is PBKDF2 over
-   HMAC-SHA256(pepper, password)), a 12-character minimum, a per-account lockout on top of the per-IP
+   HMAC-SHA256(pepper, password)), a 12-character minimum, a per-account lockout (failures only) on top of the per-IP
    throttle, one generic failure message, and iteration counts stored per hash so they can be raised on a paid
    plan. This is weaker than Argon2 against someone who has stolen **both** the database and the secrets;
    it is not weaker against a database leak alone.
@@ -997,3 +997,28 @@ Still open (not blocking; config only):
    (walked in the request with the same sanitiser as a save). It writes nothing and caches nothing. Visibility
    follows the post API (authors see only their own). The admin shows it in a script-less sandboxed frame with
    device widths; a new post is saved as a draft first.
+
+### Rev 10 notes (whole-site editing)
+
+1. **Invites cannot take over an account.** An invite from a site admin to an address that already has an account
+   only adds the site role, and only while signed in as that account. Only a superadmin's invite may set new
+   sign-in details. The lockout counts failures, not successful sign-ins.
+2. **Freshness.** A visitor who asks for a page that a publish made out of date waits for the new render instead of
+   getting the old copy (`UPDATED`); the old copy is a fallback for a failed or slow render only. `POST
+   /site/cache/clear` bumps the render generation: one D1 write, no mass delete.
+3. **Editor.** The Tiptap schema covers every node of the shared walker, and `openable()` repairs documents the
+   server accepts but ProseMirror's stricter schema refuses, so no post opens empty. `walkContent({roundTrip})` and
+   `htmlToDoc({source: 'html'})` are inverses, which is what the HTML view and MCP rely on. In the canvas, authors'
+   classes and ids are kept in `data-` attributes so they cannot restyle the admin. A block that misses something is
+   listed in `WalkResult.incomplete`; `savePost` refuses to publish it.
+4. **Preview and Appearance run in their own tabs**, outside the admin frame. `?site=` in their address pins the
+   site for that tab. The editor and its preview talk over a `BroadcastChannel`.
+5. **Comments** are plain form posts to the Worker (same-origin check, honeypot, per-IP limit, link count, duplicates),
+   store no email address, and are purged from trash and spam by the nightly cron.
+6. **Site code** (analytics, ads, own scripts) relaxes the page's CSP only while it is in use; otherwise pages keep
+   the script-free policy.
+7. **Domains.** With a token the admin attaches custom domains through the Cloudflare API. Either way a domain is
+   marked `active` when a request arrives on it (`markConnected`, one indexed statement per host and isolate).
+8. **MCP** has a third scope, `site:manage`, for menus, theme, settings, comments and code.
+9. Exit tests: `tests/worker/{accounts,manage}.test.ts`, the round-trip tests in `packages/shared/test/walker.test.ts`
+   and `admin/test/editor.test.ts`, and `tests/e2e/manage.ts`.

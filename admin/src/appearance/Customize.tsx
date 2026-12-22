@@ -1,8 +1,10 @@
 /** Customizer (colours, typography, layout, per-type single/archive layouts) and site identity forms. */
 import { FONT_STACKS, META_ITEMS, SOCIAL_NETWORKS, singleDefaults } from '@masterpress/theme-atlas/schema';
 import { useState } from 'react';
-import { Button, Card, Select } from '../components/ui';
+import { Button, Card, Select, Textarea } from '../components/ui';
 import { MediaPicker, thumb } from '../editor/MediaPicker';
+import { get } from '../lib/api';
+import { useLoad } from '../lib/session';
 import type { MediaItem } from '../lib/types';
 import { ColorRefInput, NumberField, PALETTE_NAMES, SelectField, TextField, Toggle } from './fields';
 import { type Customizer, type Identity, setIn } from './model';
@@ -26,7 +28,7 @@ function Palette({
   return (
     <fieldset>
       <legend className="mb-2 text-sm font-medium text-zinc-700">{label}</legend>
-      <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
+      <div className="grid grid-cols-2 gap-2 @lg:grid-cols-3">
         {colors.map((c, i) => (
           <label key={PALETTE_NAMES[i]} className="flex items-center gap-2 text-xs">
             <input
@@ -80,7 +82,7 @@ function SingleForm({
 }) {
   const u = (p: Partial<SingleLayout>) => set({ ...v, ...p });
   return (
-    <div className="grid gap-3 sm:grid-cols-3">
+    <div className="grid gap-3 @sm:grid-cols-2 @2xl:grid-cols-3">
       <SelectField
         label="Content width"
         value={v.style}
@@ -150,7 +152,7 @@ function ArchiveForm({
 }) {
   const u = (p: Partial<ArchiveLayout>) => set({ ...v, ...p });
   return (
-    <div className="grid gap-3 sm:grid-cols-3">
+    <div className="grid gap-3 @sm:grid-cols-2 @2xl:grid-cols-3">
       <SelectField
         label="Width"
         value={v.style}
@@ -201,12 +203,16 @@ function ArchiveForm({
   );
 }
 
+export type CustomizerSection = 'colors' | 'type' | 'layout' | 'single' | 'archive' | 'css' | 'speed';
+
 export function CustomizerForm({
+  section,
   value,
   onChange,
   types,
   sidebars,
 }: {
+  section: CustomizerSection;
   value: Customizer;
   onChange: (c: Customizer) => void;
   types: string[];
@@ -219,186 +225,218 @@ export function CustomizerForm({
   const l = value.layout;
   return (
     <div className="space-y-4">
-      <Card title="Colours">
-        <div className="space-y-4">
-          <Palette label="Palette" colors={k.palette} onChange={(c) => set(['colors', 'palette'], c)} />
-          <div className="grid gap-3 sm:grid-cols-4">
-            <ColorRefInput
-              label="Links"
-              value={k.link}
-              palette={k.palette}
-              onChange={(v) => set(['colors', 'link'], v)}
+      {section === 'colors' && (
+        <Card title="Colours">
+          <div className="space-y-4">
+            <Palette label="Palette" colors={k.palette} onChange={(c) => set(['colors', 'palette'], c)} />
+            <div className="grid gap-3 @sm:grid-cols-2 @2xl:grid-cols-4">
+              <ColorRefInput
+                label="Links"
+                value={k.link}
+                palette={k.palette}
+                onChange={(v) => set(['colors', 'link'], v)}
+              />
+              <ColorRefInput
+                label="Link hover"
+                value={k.linkHover}
+                palette={k.palette}
+                onChange={(v) => set(['colors', 'linkHover'], v)}
+              />
+              <ColorRefInput
+                label="Buttons"
+                value={k.buttonBg}
+                palette={k.palette}
+                onChange={(v) => set(['colors', 'buttonBg'], v)}
+              />
+              <ColorRefInput
+                label="Button text"
+                value={k.buttonText}
+                palette={k.palette}
+                onChange={(v) => set(['colors', 'buttonText'], v)}
+              />
+            </div>
+            <SelectField
+              label="Dark mode"
+              value={k.darkMode}
+              options={[
+                ['off', 'Off'],
+                ['auto', 'Follow the visitor’s system setting'],
+              ]}
+              onChange={(v) => set(['colors', 'darkMode'], v)}
             />
-            <ColorRefInput
-              label="Link hover"
-              value={k.linkHover}
-              palette={k.palette}
-              onChange={(v) => set(['colors', 'linkHover'], v)}
+            {k.darkMode === 'auto' && (
+              <Palette label="Dark palette" colors={k.dark} onChange={(c) => set(['colors', 'dark'], c)} />
+            )}
+          </div>
+        </Card>
+      )}
+      {section === 'type' && (
+        <Card title="Typography">
+          <div className="grid gap-3 @sm:grid-cols-2 @2xl:grid-cols-3">
+            <SelectField
+              label="Body font"
+              value={t.body}
+              options={FONTS}
+              onChange={(v) => set(['typography', 'body'], v)}
             />
-            <ColorRefInput
-              label="Buttons"
-              value={k.buttonBg}
-              palette={k.palette}
-              onChange={(v) => set(['colors', 'buttonBg'], v)}
+            <SelectField
+              label="Heading font"
+              value={t.heading}
+              options={FONTS}
+              onChange={(v) => set(['typography', 'heading'], v)}
             />
-            <ColorRefInput
-              label="Button text"
-              value={k.buttonText}
-              palette={k.palette}
-              onChange={(v) => set(['colors', 'buttonText'], v)}
+            <NumberField
+              label="Base size"
+              unit="px"
+              min={14}
+              max={22}
+              value={t.baseSize}
+              onChange={(v) => set(['typography', 'baseSize'], v)}
+            />
+            <NumberField
+              label="Heading scale"
+              min={1.067}
+              max={1.5}
+              step={0.001}
+              value={t.scale}
+              onChange={(v) => set(['typography', 'scale'], v)}
+            />
+            <NumberField
+              label="Line height"
+              min={1.2}
+              max={2}
+              step={0.05}
+              value={t.lineHeight}
+              onChange={(v) => set(['typography', 'lineHeight'], v)}
+            />
+            <NumberField
+              label="Heading weight"
+              min={300}
+              max={900}
+              step={100}
+              value={t.headingWeight}
+              onChange={(v) => set(['typography', 'headingWeight'], v)}
             />
           </div>
+          <p className="mt-2 text-xs text-zinc-500">
+            System font stacks only: no web-font downloads, no layout shift.
+          </p>
+        </Card>
+      )}
+      {section === 'layout' && (
+        <Card title="Layout">
+          <div className="grid gap-3 @lg:grid-cols-5">
+            <NumberField
+              label="Container"
+              unit="px"
+              min={720}
+              max={1920}
+              value={l.container}
+              onChange={(v) => set(['layout', 'container'], v)}
+            />
+            <NumberField
+              label="Narrow"
+              unit="px"
+              min={480}
+              max={1000}
+              value={l.narrow}
+              onChange={(v) => set(['layout', 'narrow'], v)}
+            />
+            <NumberField
+              label="Sidebar"
+              unit="px"
+              min={200}
+              max={480}
+              value={l.sidebar}
+              onChange={(v) => set(['layout', 'sidebar'], v)}
+            />
+            <NumberField
+              label="Gap"
+              unit="px"
+              min={8}
+              max={96}
+              value={l.gap}
+              onChange={(v) => set(['layout', 'gap'], v)}
+            />
+            <NumberField
+              label="Corner radius"
+              unit="px"
+              min={0}
+              max={32}
+              value={l.radius}
+              onChange={(v) => set(['layout', 'radius'], v)}
+            />
+          </div>
+        </Card>
+      )}
+      {section === 'single' && (
+        <Card
+          title="Single posts and pages"
+          actions={
+            <Select
+              aria-label="Post type"
+              value={singleType}
+              onChange={(e) => setSingleType(e.target.value)}
+              className="h-8 w-auto"
+            >
+              {types.map((x) => (
+                <option key={x} value={x}>
+                  {x}
+                </option>
+              ))}
+            </Select>
+          }
+        >
+          <SingleForm
+            key={singleType}
+            v={value.single[singleType] ?? singleDefaults(singleType)}
+            sidebars={sidebars}
+            set={(v) => set(['single', singleType], v)}
+          />
+        </Card>
+      )}
+      {section === 'archive' && (
+        <Card title="Archives">
+          <ArchiveForm v={value.archive} sidebars={sidebars} set={(v) => set(['archive'], v)} />
+        </Card>
+      )}
+      {section === 'archive' && (
+        <Card title="Search results">
+          <ArchiveForm v={value.search} sidebars={sidebars} set={(v) => set(['search'], v)} />
+        </Card>
+      )}
+      {section === 'speed' && (
+        <Card title="Performance">
           <SelectField
-            label="Dark mode"
-            value={k.darkMode}
+            label="Prefetch links (Speculation Rules)"
+            value={value.prefetch}
             options={[
+              ['conservative', 'On press (recommended: each prefetch is a request)'],
+              ['moderate', 'On hover'],
               ['off', 'Off'],
-              ['auto', 'Follow the visitor’s system setting'],
             ]}
-            onChange={(v) => set(['colors', 'darkMode'], v)}
+            onChange={(v) => set(['prefetch'], v)}
           />
-          {k.darkMode === 'auto' && (
-            <Palette label="Dark palette" colors={k.dark} onChange={(c) => set(['colors', 'dark'], c)} />
-          )}
-        </div>
-      </Card>
-      <Card title="Typography">
-        <div className="grid gap-3 sm:grid-cols-3">
-          <SelectField
-            label="Body font"
-            value={t.body}
-            options={FONTS}
-            onChange={(v) => set(['typography', 'body'], v)}
+        </Card>
+      )}
+      {section === 'css' && (
+        <Card title="Your own CSS">
+          <Textarea
+            aria-label="Your own CSS"
+            rows={18}
+            spellCheck={false}
+            className="font-mono text-xs"
+            placeholder={'.site-title {\n  letter-spacing: 0.02em;\n}'}
+            value={value.css}
+            maxLength={50_000}
+            onChange={(e) => set(['css'], e.target.value)}
           />
-          <SelectField
-            label="Heading font"
-            value={t.heading}
-            options={FONTS}
-            onChange={(v) => set(['typography', 'heading'], v)}
-          />
-          <NumberField
-            label="Base size"
-            unit="px"
-            min={14}
-            max={22}
-            value={t.baseSize}
-            onChange={(v) => set(['typography', 'baseSize'], v)}
-          />
-          <NumberField
-            label="Heading scale"
-            min={1.067}
-            max={1.5}
-            step={0.001}
-            value={t.scale}
-            onChange={(v) => set(['typography', 'scale'], v)}
-          />
-          <NumberField
-            label="Line height"
-            min={1.2}
-            max={2}
-            step={0.05}
-            value={t.lineHeight}
-            onChange={(v) => set(['typography', 'lineHeight'], v)}
-          />
-          <NumberField
-            label="Heading weight"
-            min={300}
-            max={900}
-            step={100}
-            value={t.headingWeight}
-            onChange={(v) => set(['typography', 'headingWeight'], v)}
-          />
-        </div>
-        <p className="mt-2 text-xs text-zinc-500">
-          System font stacks only: no web-font downloads, no layout shift.
-        </p>
-      </Card>
-      <Card title="Layout">
-        <div className="grid gap-3 sm:grid-cols-5">
-          <NumberField
-            label="Container"
-            unit="px"
-            min={720}
-            max={1920}
-            value={l.container}
-            onChange={(v) => set(['layout', 'container'], v)}
-          />
-          <NumberField
-            label="Narrow"
-            unit="px"
-            min={480}
-            max={1000}
-            value={l.narrow}
-            onChange={(v) => set(['layout', 'narrow'], v)}
-          />
-          <NumberField
-            label="Sidebar"
-            unit="px"
-            min={200}
-            max={480}
-            value={l.sidebar}
-            onChange={(v) => set(['layout', 'sidebar'], v)}
-          />
-          <NumberField
-            label="Gap"
-            unit="px"
-            min={8}
-            max={96}
-            value={l.gap}
-            onChange={(v) => set(['layout', 'gap'], v)}
-          />
-          <NumberField
-            label="Corner radius"
-            unit="px"
-            min={0}
-            max={32}
-            value={l.radius}
-            onChange={(v) => set(['layout', 'radius'], v)}
-          />
-        </div>
-      </Card>
-      <Card
-        title="Single posts and pages"
-        actions={
-          <Select
-            aria-label="Post type"
-            value={singleType}
-            onChange={(e) => setSingleType(e.target.value)}
-            className="h-8 w-auto"
-          >
-            {types.map((x) => (
-              <option key={x} value={x}>
-                {x}
-              </option>
-            ))}
-          </Select>
-        }
-      >
-        <SingleForm
-          key={singleType}
-          v={value.single[singleType] ?? singleDefaults(singleType)}
-          sidebars={sidebars}
-          set={(v) => set(['single', singleType], v)}
-        />
-      </Card>
-      <Card title="Archives">
-        <ArchiveForm v={value.archive} sidebars={sidebars} set={(v) => set(['archive'], v)} />
-      </Card>
-      <Card title="Search results">
-        <ArchiveForm v={value.search} sidebars={sidebars} set={(v) => set(['search'], v)} />
-      </Card>
-      <Card title="Performance">
-        <SelectField
-          label="Prefetch links (Speculation Rules)"
-          value={value.prefetch}
-          options={[
-            ['conservative', 'On press (recommended: each prefetch is a request)'],
-            ['moderate', 'On hover'],
-            ['off', 'Off'],
-          ]}
-          onChange={(v) => set(['prefetch'], v)}
-        />
-      </Card>
+          <p className="mt-2 text-xs text-zinc-500">
+            Added after the theme’s own styles on every page. To style one block, give it a CSS class in the
+            editor (Block → Advanced) and use that class here.
+          </p>
+        </Card>
+      )}
     </div>
   );
 }
@@ -417,12 +455,20 @@ function MediaField({
   onClear: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const stored = useLoad(
+    () =>
+      id && !url
+        ? get<{ media: MediaItem }>(`/site/media/${id}`).then((r) => thumb(r.media))
+        : Promise.resolve(null),
+    [id, url],
+  );
+  const src = url ?? stored.data;
   return (
     <div className="space-y-1">
       <span className="block text-sm font-medium text-zinc-700">{label}</span>
       <div className="flex items-center gap-2">
-        {url ? (
-          <img src={url} alt="" className="h-12 max-w-32 rounded border border-zinc-200 object-contain" />
+        {id && src ? (
+          <img src={src} alt="" className="h-12 max-w-32 rounded border border-zinc-200 object-contain" />
         ) : id ? (
           <span className="text-xs text-zinc-500">Image #{id}</span>
         ) : (
@@ -455,7 +501,7 @@ export function IdentityForm({ value, onChange }: { value: Identity; onChange: (
   return (
     <div className="space-y-4">
       <Card title="Site identity">
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-3 @sm:grid-cols-2">
           <TextField label="Tagline" value={value.tagline} onChange={(v) => u({ tagline: v })} />
           <NumberField
             label="Logo width"
@@ -488,7 +534,7 @@ export function IdentityForm({ value, onChange }: { value: Identity; onChange: (
         </div>
       </Card>
       <Card title="Contact">
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-3 @sm:grid-cols-2 @2xl:grid-cols-3">
           <TextField
             label="Phone"
             value={value.contact.phone}

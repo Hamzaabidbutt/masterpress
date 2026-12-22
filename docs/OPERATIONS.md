@@ -44,7 +44,7 @@ indexes, so the running version keeps working between the two steps.
 
 - **`/admin/usage`** (superadmins): today's use of each free-plan limit, with warnings at 70% and 90%,
   D1 sizes, and each site's share. Account-wide numbers need the optional `CF_API_TOKEN` and
-  `CF_ACCOUNT_ID` secrets (README › Tools › Usage).
+  `CF_ACCOUNT_ID` secrets (README › Tools).
 - **Workers Observability** (dashboard › Workers › masterpress › Observability): logs and CPU time per
   request. Use it to check the CPU budget on real traffic: query `$workers.cpuTimeMs` for
   `POST /api/v1/posts/*` (publishes) and for public `GET`s that missed the cache. [PERF.md](PERF.md) has the
@@ -54,6 +54,12 @@ indexes, so the running version keeps working between the two steps.
 When a daily free-plan limit runs out, Cloudflare refuses the excess until the daily reset at 00:00 UTC.
 Pages already in the edge cache keep being served for as long as their cache entries last. The usage page
 shows which limit is closest.
+
+### A page shows old content
+
+A publish makes the pages it affects out of date at once, and the next visitor gets the new version. If a page
+still looks old, use **Clear cache** in the admin menu (or the `clear_cache` MCP tool): every page of the site is
+rebuilt on its next visit. It costs one database write, so it is safe to use at any time.
 
 ## Backups
 
@@ -141,8 +147,8 @@ to the one in the invite.
 - Iterations default to 20,000: the free plan allows 10 ms of CPU per request and 100,000 (the Workers
   maximum) costs about 13 ms. On a paid plan set `PASSWORD_ITERATIONS=100000` (a plain variable); each
   hash is upgraded the next time its owner signs in.
-- Sign-in is limited to 30 attempts per 10 minutes per IP and 10 failures per 15 minutes per account (this
-  also means someone can briefly lock a known address out; the lock lifts itself). One generic error covers
+- Sign-in is limited to 30 attempts per 10 minutes per IP and 10 failures per 15 minutes per account; a
+  successful sign-in never counts towards either (this also means someone can briefly lock a known address out; the lock lifts itself). One generic error covers
   unknown email, wrong password and disabled account.
 - Changing a password needs the current one and signs out the other sessions. Every sign-in, password set and
   change is in the audit log.
@@ -165,11 +171,28 @@ used to call `/mcp`, but revoking is cheap. Rotating `SESSION_SECRET` does not a
 
 ## Secrets
 
-| Secret           | Used for                                                                                                                                               | Set with                            |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------- |
-| `SESSION_SECRET` | signing the short-lived passkey challenge, hashing IPs for rate limits and the audit log, and (unless `PASSWORD_PEPPER` is set) keying password hashes | `pnpm bootstrap` (automatic)        |
-| `CF_API_TOKEN`   | optional: account-wide numbers on the usage page (Account Analytics: Read)                                                                             | `wrangler secret put CF_API_TOKEN`  |
-| `CF_ACCOUNT_ID`  | optional: goes with `CF_API_TOKEN`                                                                                                                     | `wrangler secret put CF_ACCOUNT_ID` |
+| Secret           | Used for                                                                                                                                               | Set with                             |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------ |
+| `SESSION_SECRET` | signing the short-lived passkey challenge, hashing IPs for rate limits and the audit log, and (unless `PASSWORD_PEPPER` is set) keying password hashes | `pnpm bootstrap` (automatic)         |
+| `CF_API_TOKEN`   | optional: account-wide usage numbers (Account Analytics: Read), and connecting domains from the admin (see below)                                      | `wrangler secret put CF_API_TOKEN`   |
+| `RESEND_API_KEY` | optional: emails invites and password-reset links (see below)                                                                                          | `wrangler secret put RESEND_API_KEY` |
+| `CF_ACCOUNT_ID`  | optional: goes with `CF_API_TOKEN`                                                                                                                     | `wrangler secret put CF_ACCOUNT_ID`  |
+
+### Domains from the admin
+
+**Sites & domains › Manage** lists a site's domains. Without a token it shows the steps to add the domain by hand
+in the Cloudflare dashboard; the domain counts as connected as soon as the first visit arrives on it. To connect
+domains with one click, set `CF_ACCOUNT_ID` and a `CF_API_TOKEN` that also has _Account › Workers Scripts: Edit_,
+_Zone › Workers Routes: Edit_ and _Zone › Zone: Read_. The domain must already be active in the same account. If
+the Worker is not called `masterpress`, set the plain variable `WORKER_NAME`.
+
+### Email
+
+Without email, invites are links to copy, and a forgotten password needs a new link from a superadmin
+(**Users › Manage › New sign-in link**) or `pnpm invite`. To have them emailed, create a key at
+[Resend](https://resend.com) for a domain you own, then set the secret `RESEND_API_KEY` and the plain variable
+`MAIL_FROM` in `worker/wrangler.jsonc`, for example `"Example <no-reply@example.com>"`. The sign-in page then also
+offers **Forgot your password?**.
 
 To rotate `SESSION_SECRET`:
 

@@ -710,11 +710,14 @@ class Converter {
         .filter((c) => c.tag === 'details')
         .map((d) => {
           const { summary, body } = this.disclosure(d);
-          return { type: 'faqItem', attrs: { question: summary }, content: orEmpty(body) };
+          const keep = summary || d.attrs['data-mp-unfinished'] !== undefined;
+          return keep ? { type: 'faqItem', attrs: { question: summary }, content: orEmpty(body) } : null;
         })
-        .filter((i) => i.attrs.question);
+        .filter((i) => i !== null);
       return items.length ? [{ type: 'faq', content: items }] : [];
     }
+    // The scroll box the site puts around tables.
+    if (has('mp-table') && el.tag === 'div') return this.blocks(el.children);
     if (has('mp-toc')) return [{ type: 'toc' }];
     if (has('mp-spacer'))
       return [{ type: 'spacer', attrs: { size: /\bmp-spacer--(s|m|l|xl)\b/.exec(cls)?.[1] ?? 'm' } }];
@@ -751,9 +754,14 @@ class Converter {
     if (kids.length !== 1 || !a || typeof a === 'string' || a.tag !== 'a') return null;
     const cls = a.attrs.class ?? '';
     if (!/(?:^|\s)(?:mp-button|wp-block-button__link)(?:\s|$)/.test(cls)) return null;
-    const href = this.href(a.attrs.href);
+    const href = this.href(a.attrs.href) ?? '';
     const label = textContent(a).replace(WS, ' ').trim().slice(0, 200);
-    if (!href || !label) return null;
+    if ((!href || !label) && el.attrs['data-mp-unfinished'] === undefined) return null;
+    const rel = (a.attrs.rel ?? '')
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((r) => r === 'nofollow' || r === 'sponsored' || r === 'ugc')
+      .join(' ');
     const variant = /\bmp-button--(secondary|outline)\b/.exec(cls)?.[1] ?? 'primary';
     return {
       type: 'button',
@@ -763,6 +771,7 @@ class Converter {
         label,
         variant,
         ...(a.attrs.target === '_blank' ? { target: '_blank' } : {}),
+        ...(rel ? { rel } : {}),
       },
     };
   }

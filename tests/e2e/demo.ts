@@ -48,7 +48,7 @@ async function demoSite(
   await admin.fill('#s-handle', o.handle);
   await admin.fill('#s-host', o.host);
   await admin.getByRole('button', { name: 'Create site' }).click();
-  await admin.getByRole('cell', { name: o.name }).waitFor();
+  await admin.getByRole('dialog', { name: o.name }).getByRole('button', { name: 'Close' }).click();
   await admin.locator('#site-switch').selectOption({ label: o.name });
 
   await admin.goto('/admin/import');
@@ -77,11 +77,12 @@ async function demoSite(
   if (o.preset) {
     step(`demo: applying the ${o.preset} preset`);
     admin.once('dialog', (d) => void d.accept());
-    await admin.goto('/admin/appearance');
-    await admin.getByRole('tab', { name: 'Presets' }).click();
+    await admin.goto('/admin/customize');
+    await admin.getByRole('button', { name: /^Ready-made designs/ }).click();
     await admin
       .locator('section', { has: admin.getByRole('heading', { name: o.preset }) })
-      .getByRole('button', { name: 'Apply' })
+      .last()
+      .getByRole('button', { name: 'Use this design' })
       .click();
     await admin.getByText(`Applied ${o.preset}.`).waitFor();
   }

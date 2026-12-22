@@ -188,6 +188,9 @@ export async function savePost(
   const type = existing?.type ?? input.type;
   const status = input.status;
   if (status === 'trash') throw bad('Use the trash endpoint to trash a post');
+  const { incomplete } = prepared.walk;
+  if (incomplete.length && (status === 'published' || status === 'scheduled'))
+    throw bad(`Finish or remove these blocks before publishing: ${incomplete.slice(0, 3).join('; ')}.`, 422);
 
   // ── permissions ──
   const subject = { authorId: existing?.authorId ?? userId, status: existing?.status ?? 'draft', type };

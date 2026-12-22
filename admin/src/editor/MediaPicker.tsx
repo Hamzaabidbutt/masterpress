@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, Button, Dialog, Empty, Input, Spinner } from '../components/ui';
 import { errorMessage, get } from '../lib/api';
 import { useLoad } from '../lib/session';
@@ -14,14 +14,21 @@ export function MediaPicker({
   open,
   onClose,
   onPick,
+  multiple = false,
 }: {
   open: boolean;
   onClose: () => void;
-  onPick: (m: MediaItem) => void;
+  /** `all` holds every chosen image, in the order chosen, when `multiple` is on. */
+  onPick: (m: MediaItem, all: MediaItem[]) => void;
+  multiple?: boolean;
 }) {
   const [q, setQ] = useState('');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [chosen, setChosen] = useState<MediaItem[]>([]);
+  useEffect(() => {
+    if (!open) setChosen([]);
+  }, [open]);
   const list = useLoad(
     () =>
       open
@@ -35,7 +42,12 @@ export function MediaPicker({
     if (!files?.length) return;
     setError('');
     try {
-      for (const f of files) await uploadFile(f, setBusy);
+      for (const f of files) {
+        const m = await uploadFile(f, setBusy);
+        // One upload for one place: use it straight away.
+        if (!multiple && files.length === 1) return onPick(m, [m]);
+        setChosen((c) => [...c, m]);
+      }
       list.reload();
     } catch (e) {
       setError(errorMessage(e));
@@ -85,8 +97,14 @@ export function MediaPicker({
             <li key={m.id}>
               <button
                 type="button"
-                onClick={() => onPick(m)}
-                className="group block w-full overflow-hidden rounded-md border border-zinc-200 focus-visible:outline-2 focus-visible:outline-blue-600"
+                aria-pressed={multiple ? chosen.some((x) => x.id === m.id) : undefined}
+                onClick={() => {
+                  if (!multiple) return onPick(m, [m]);
+                  setChosen((c) =>
+                    c.some((x) => x.id === m.id) ? c.filter((x) => x.id !== m.id) : [...c, m],
+                  );
+                }}
+                className="group block w-full overflow-hidden rounded-md border border-zinc-200 focus-visible:outline-2 focus-visible:outline-blue-600 aria-pressed:ring-3 aria-pressed:ring-blue-600"
               >
                 <img
                   src={thumb(m)}
@@ -102,7 +120,12 @@ export function MediaPicker({
           ))}
         </ul>
       )}
-      <div className="mt-4 text-right">
+      <div className="mt-4 flex justify-end gap-2">
+        {multiple && (
+          <Button disabled={!chosen.length} onClick={() => chosen[0] && onPick(chosen[0], chosen)}>
+            {chosen.length > 1 ? `Add ${chosen.length} images` : 'Add image'}
+          </Button>
+        )}
         <Button variant="secondary" onClick={onClose}>
           Cancel
         </Button>

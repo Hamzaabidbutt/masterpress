@@ -226,6 +226,26 @@ describe('save and publish', () => {
     expect(ok.body.warnings).not.toContain('raw_html_removed');
   });
 
+  it('keeps unfinished blocks in a draft and refuses to publish them', async () => {
+    const content = {
+      type: 'doc',
+      content: [{ type: 'button', attrs: { label: 'Read on', href: '', variant: 'primary' } }],
+    };
+    const draft = await create(author, { title: 'Half done', content });
+    expect(draft.status).toBe(201);
+    expect(draft.body.warnings).toEqual([]);
+    for (const status of ['published', 'scheduled']) {
+      const r = await create(author, {
+        title: `Half done ${status}`,
+        status,
+        content,
+        ...(status === 'scheduled' ? { scheduledFor: Math.floor(Date.now() / 1000) + 3600 } : {}),
+      });
+      expect(r.status, status).toBe(422);
+      expect(JSON.stringify(r.body)).toContain('The button “Read on” has no link');
+    }
+  });
+
   it('schedules into the future only, reserving the URL without a public bump', async () => {
     const v0 = await versions();
     const later = now() + 3600;

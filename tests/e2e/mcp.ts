@@ -62,7 +62,7 @@ export async function mcpChecks(env: McpEnv) {
     code_challenge: codeChallenge,
     code_challenge_method: 'S256',
     state: 'e2e-state',
-    scope: 'content:read content:write',
+    scope: 'content:read content:write site:manage',
     resource,
   }))
     auth.searchParams.set(k, v);
@@ -80,7 +80,7 @@ export async function mcpChecks(env: McpEnv) {
   await admin.getByRole('heading', { name: /Allow E2E Agent to use masterPress/ }).waitFor();
   await admin.getByText('Unverified: the name is what the app says it is').waitFor();
   await admin.getByText('127.0.0.1:47811').waitFor();
-  await admin.getByRole('radio', { name: /Read and write/ }).check();
+  await admin.getByRole('radio', { name: /Whole website/ }).check();
   await admin.getByRole('button', { name: 'Allow' }).click();
   await admin.waitForURL(/127\.0\.0\.1:47811/);
   const back = new URL(landed);
@@ -104,7 +104,7 @@ export async function mcpChecks(env: McpEnv) {
   });
   const tokens = (await tokenRes.json()) as { access_token: string; scope: string };
   expect(tokenRes.status === 200, `token: ${JSON.stringify(tokens)}`);
-  expect(tokens.scope === 'content:read content:write', `scope ${tokens.scope}`);
+  expect(tokens.scope === 'content:read content:write site:manage', `scope ${tokens.scope}`);
 
   const rpc = async (
     method: string,
@@ -167,10 +167,14 @@ export async function mcpChecks(env: McpEnv) {
   await admin.goto(`/admin/edit/${created.id}`);
   await admin.getByRole('heading', { name: 'From an agent' }).waitFor();
 
+  step('mcp: changing the site itself (stylesheet, page cache)');
+  await tool('set_custom_css', { site: blog.id, css: '.from-an-agent { color: teal; }' });
+  await tool('clear_cache', { site: blog.id });
+
   step('mcp: disconnecting the app from the account page');
   await admin.goto('/admin/account');
   const row = admin.getByRole('listitem').filter({ hasText: 'E2E Agent' });
-  await row.getByText('read and write').waitFor();
+  await row.getByText(/whole website/i).waitFor();
   admin.once('dialog', (d) => d.accept());
   await row.getByRole('button', { name: 'Disconnect' }).click();
   await admin.getByText('No apps connected.').waitFor();

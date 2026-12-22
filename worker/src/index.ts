@@ -11,7 +11,7 @@
  */
 
 import { adminApp } from './api';
-import { envLookup, normalizeHost, resolveHost } from './core/site';
+import { envLookup, markConnected, normalizeHost, resolveHost } from './core/site';
 import { usageStatement } from './core/usage';
 import { d1VersionLoader, versionStore } from './core/version-store';
 import { runCron } from './cron';
@@ -63,6 +63,8 @@ export default {
       securityHeaders(h, env);
       return new Response('Unknown site', { status: 404, headers: h });
     }
+
+    if (host) ctx.waitUntil(markConnected(env.DB, host));
 
     if (site.primaryHost && host !== site.primaryHost) {
       url.host = site.primaryHost;
